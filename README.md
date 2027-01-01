@@ -17,12 +17,14 @@ Local AI sets up and runs three open source programs for you:
 - **Starts and stops** everything, with no console windows. On Windows it can stay beside the clock.
 - **Opens a project to code in.** Press **Code**, choose a folder, and ask for changes. OpenCode uses only your local model and asks before it edits a file or runs a command.
 - **Switches engines** from a menu. The chat page and OpenCode follow.
-- **Adds models from a link.** Paste a Hugging Face page, pick a file, and it downloads, checks and loads it. Interrupted downloads continue where they stopped. It deletes models too.
+- **Suggests models for your PC.** Each has one **Download** button that also checks and loads it.
+- **Adds any other model from a link.** Paste a Hugging Face page and pick a file. Every file shows whether it fits your PC. Interrupted downloads continue where they stopped.
+- **Works with other apps.** The **Code** page shows the address and model name to paste into editor extensions and other tools.
 - **Shows live usage:** processor, memory and reply speed, plus load, memory and temperature for NVIDIA cards.
 - **Sets the context size**, which is how much of a chat the model can hold.
 - **Warns you when memory runs low** with Basalt, and names the programs using the most.
 - **Updates itself and Basalt.** If a new version does not start, the old one stays.
-- **Shows the logs**, with warnings and errors in color.
+- **Shows the logs**, with warnings and errors in color. **Copy** leaves out your user name, emails and keys.
 
 Your chats and code stay on your PC unless you turn on something that goes online, such as web search. What this app starts listens only on `127.0.0.1`, so other devices cannot reach it. Open WebUI accepts requests only from its own page, and OpenCode needs a password that the app fills in for you.
 
@@ -63,13 +65,10 @@ After that, **Local AI** is in your applications menu.
 ### Then, on both
 
 1. Press **Set up**. This takes a few minutes.
-2. On the **Models** page, paste a link and press **Find files**. Some to try:
-   - Basalt, 8 GB card: `https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt`, file `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt`
-   - llama.cpp, 32 GB of RAM: `https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF`, file ending in `Q4_K_M.gguf`
-   - llama.cpp, a quick test on any PC: `https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF`. It is tiny, so do not expect good answers.
-3. Press **Download and load**, then **Open chat** or **Code**. Open WebUI asks you to create a login, which is stored only on your PC.
+2. On the **Models** page, press **Download** next to a suggestion. The blue one is the most capable that fits your PC.
+3. When it has loaded, press **Open chat** or **Code**. Open WebUI asks you to create a login, which is stored only on your PC.
 
-![The Models page, with files found from a Hugging Face link](docs/models.png)
+![The Models page, with suggested models that fit the PC](docs/models.png)
 
 ## Good to know
 
@@ -78,6 +77,7 @@ After that, **Local AI** is in your applications menu.
 - **Allow always** in OpenCode stops it from asking about similar actions. **Allow once** is safer.
 - **Ollama:** the app lists only models that run on your PC. To code with one, set the context length in Ollama's settings to 32K or more. **Stop** frees the model's memory but leaves Ollama running.
 - **Strata:** open it and load a model first. The app expects it on port 8080 without an API key. You can change the port with `strata_port` in `settings.json`.
+- **"Fits your PC" is an estimate** from the file's size and name, your RAM, and your graphics memory if you have an NVIDIA card. AMD and Intel cards are not counted, so a model may run better than it says.
 - **Out of memory?** Close other programs, such as your browser, or pick a smaller context size or model.
 - **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you change a setting. You can also create it yourself.
 - **To uninstall,** stop everything and delete the folder. Basalt also keeps a small cache in `.cache/basalt` in your user folder. On Ubuntu, also delete `~/.local/share/applications/local-ai.desktop` and `~/.local/share/icons/local-ai.png`.
@@ -128,7 +128,7 @@ Then run `.\build.ps1` on Windows or `./build.sh` on Ubuntu. To run the tests, u
 
 ## Contributing
 
-Bug reports and pull requests are welcome. For a bug, include your graphics card, your system, the engine and the lines around the error on the **Logs** page. Logs can contain your user name, so check them before you post.
+Bug reports and pull requests are welcome. For a bug, include your graphics card, your system, the engine and the lines around the error on the **Logs** page. The **Copy** button there hides your user name, emails and keys, but check the text before you post it.
 
 ## License
 

@@ -64,4 +64,29 @@ def test_ready_to_start_once_installed(window):
     w.engine.select("a.gguf")
     w.buttons()
     w.refresh_models()
+    assert w.connect["Address"][0].cget("text") == "http://127.0.0.1:8080/v1" and w.connect["Model name"][0].cget("text") == "a"
+    w.copy_connect("Model name")
+    assert w.clipboard_get() == "a"
     assert w.hero.cget("text") == "Ready to start" and w.pick.get() == "a.gguf" and w.b_load.cget("state") == "normal"
+
+
+def test_suggestions_and_search_results(window, monkeypatch):
+    w, asked = window, []
+    w.stats = {"vram_total": 8192, "ram_total": 32 * core.GB}
+    w.show_suggestions()
+    assert len(w.get_buttons) == 4 and [best for _, best in w.get_buttons] == [True, False, False, False]
+    assert w.get_buttons[0][0].cget("state") == "normal" and not w.b_get.winfo_manager()
+    files = [{"name": n, "size": size * core.GB, "parts": []} for n, size in (("small-Q4_K_M.gguf", 3), ("huge-Q8_0.gguf", 90))]
+    monkeypatch.setattr(core, "list_hf_files", lambda link, ext: files)
+    w.link.insert(0, "a/b")
+    w.find_files()
+    until(w, lambda: not w.busy)
+    assert w.found == files and w.b_get.winfo_manager() and w.choice.get() == 0 and not w.get_buttons
+    w.show_suggestions()
+    assert not w.found and len(w.get_buttons) == 4 and not w.b_get.winfo_manager()
+    name = core.SUGGESTED["llamacpp"][3][3][0][0]
+    monkeypatch.setattr(core, "list_hf_files", lambda link, ext: [{"name": name, "size": 1, "parts": []}])
+    monkeypatch.setattr(w, "get_model", asked.append)
+    w.get_buttons[3][0].invoke()
+    until(w, lambda: not w.busy)
+    assert asked[0]["name"] == name

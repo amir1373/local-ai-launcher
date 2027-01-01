@@ -310,6 +310,44 @@ def test_best_gguf():
     assert pick(8, 32) == "m-Q4_K_M.gguf" and pick(48, 32) == "m-Q8_0.gguf" and pick(0, 8) == "m-Q2_K.gguf"
 
 
+def test_fit_and_suggestions(tmp_path):
+    s = core.Settings(tmp_path / "settings.json")
+    gb = core.GB
+    llama, basalt = core.LlamaCpp(s), core.Models(s)
+    fit = lambda e, name, size, vram, ram: e.fit({"name": name, "size": size * gb}, vram * gb, ram * gb)
+    assert fit(llama, "a-26B-A4B-Q4_K_M.gguf", 16, 8, 32) == "good"
+    assert fit(llama, "a-27B-Q4_K_M.gguf", 16, 8, 32) == "tight"  # not a mixture of experts, so slow in RAM
+    assert fit(llama, "a-4B-Q4_K_M.gguf", 3, 0, 8) == "good"
+    assert fit(llama, "a-26B-A4B-Q4_K_M.gguf", 16, 0, 16) == "big"
+    assert fit(llama, "a.gguf", 1, 0, 0) == ""
+    assert fit(basalt, "Qwen4-35B-STQ-8GB.basalt", 25, 8, 32) == "good"
+    assert fit(basalt, "Qwen4-35B-STQ-8GB.basalt", 23, 8, 16) == "tight"
+    assert fit(basalt, "Qwen4-35B-STQ-12GB-16GB.basalt", 25, 8, 32) == "big"
+    assert fit(basalt, "Qwen4-35B-STQ-8GB-v4.basalt", 24, 8, 32) == ""
+
+    names = lambda e, vram, ram: [x[3]["name"] for x in e.suggestions(vram * gb, ram * gb)]
+    assert [names(basalt, v, 32)[0].split("-")[5] for v in (8, 12, 16, 24)] == ["8GB.basalt", "12GB.basalt", "16GB.basalt", "24GB.basalt"]
+    assert len(names(llama, 8, 32)) == 4
+    assert names(llama, 0, 8) == ["Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf"]
+    assert core.Ollama(s).suggestions(8 * gb, 32 * gb) == []
+
+
+def test_helper_files_are_not_models():
+    hit = lambda p: bool(core.HELPER.search(p))
+    assert hit("mmproj-F16.gguf") and hit("MTP/dflash-Qwen4-Q4_K_M.gguf") and hit("mtp-a.gguf")
+    assert not hit("Qwen3.6-35B-A3B-MTP-Q4_K_M.gguf") and not hit("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf")
+
+
+def test_hide_private(monkeypatch):
+    monkeypatch.setattr(core.Path, "home", lambda: core.Path("/home/janedoe"))
+    monkeypatch.setattr(core.platform, "node", lambda: "JANES-PC")
+    log = (r'load C:\Users\janedoe\x and C:\\Users\\JaneDoe\\y on janes-pc for jane@example.com key sk-abcdefghijkl '
+           'GET /?session=ses_1#pair=SECRET1 "token": "SECRET2", Authorization: Bearer SECRET3 | 25 tokens per second, prompt_tokens=12')
+    out = core.hide_private(log)
+    assert not any(x in out.lower() for x in ("janedoe", "janes-pc", "example.com", "abcdefgh", "secret"))
+    assert "25 tokens per second" in out and "prompt_tokens=12" in out and r"C:\Users\[hidden]\x" in out
+
+
 def fake_server(answers):
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

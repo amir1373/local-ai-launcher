@@ -338,6 +338,16 @@ class LogTail:
         return fresh, [t for t in (ANSI.sub("", x.decode("utf-8", "replace")).rstrip() for x in lines) if t]
 
 
+def hide_private(text):
+    """Takes the user's name, emails, keys and sign-in codes out of a log, so it can be posted in a bug report."""
+    for name in {Path.home().name, os.environ.get("USERNAME") or os.environ.get("USER") or "", platform.node()}:
+        if len(name) > 2:
+            text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "[hidden]", text, flags=re.I)
+    text = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "[email]", text)
+    text = re.sub(r"\b(sk-|hf_|ghp_|github_pat_)[\w-]{8,}", r"\1[hidden]", text)
+    return re.sub(r"(?i)\b(bearer\s+|(?:pair|token|password|api[_-]?key|secret)[\"']?\s*[=:]\s*[\"']?)[^\s\"',&}]+", r"\1[hidden]", text)
+
+
 def usage():
     m = psutil.virtual_memory()
     out = {"cpu": psutil.cpu_percent(), "ram_used": m.total - m.available, "ram_total": m.total}
@@ -456,7 +466,29 @@ def parse_hf_link(link, ext=".basalt"):
     return repo, rev, file
 
 
+# Models the app offers by itself, the most capable first: (title, what it is for, Hugging Face repo, [(file, bytes)]).
+# Each was run with the engine version above it, and live_test.py checks that the files are still there.
+SUGGESTED = {
+    "basalt": [
+        ("Qwen4 35B", "Chat and code. Keeps part of the model in RAM.", "florian862-art/Qwen4-35B-A3B-STQ-Basalt", [
+            ("Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt", 24484660676), ("Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt", 26497926593),
+            ("Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt", 27504559555), ("Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt", 28511192485),
+            ("Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt", 32537724296)]),
+    ],
+    "llamacpp": [
+        ("Gemma 4 26B", "Chat and general questions.", "unsloth/gemma-4-26B-A4B-it-GGUF", [
+            ("gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728)]),
+        ("Qwen3 Coder 30B", "Made for code.", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", [
+            ("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18556689568)]),
+        ("Qwen3.5 9B", "A good middle size.", "unsloth/Qwen3.5-9B-GGUF", [("Qwen3.5-9B-Q4_K_M.gguf", 5680522464)]),
+        ("Qwen3.5 4B", "Small and quick, for PCs with less memory.", "unsloth/Qwen3.5-4B-GGUF", [
+            ("Qwen3.5-4B-Q4_K_M.gguf", 2740937888)]),
+    ],
+}
 PART = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.I)
+
+
+HELPER = re.compile(r"mmproj|(^|/)(mtp|dflash|dspark)[-/]", re.I)  # picture readers and drafters, not models
 
 
 def list_hf_files(link, ext=".basalt"):
@@ -471,7 +503,7 @@ def list_hf_files(link, ext=".basalt"):
         raise Problem(f"Could not reach Hugging Face: {e}")
     files = [{"name": Path(f["path"]).name, "size": f["size"], "sha256": f["lfs"]["oid"],
               "url": f"https://huggingface.co/{repo}/resolve/{q(rev, safe='')}/{q(f['path'])}"}
-             for f in tree if f["path"].lower().endswith(ext) and f.get("lfs") and "mmproj" not in f["path"].lower()
+             for f in tree if f["path"].lower().endswith(ext) and f.get("lfs") and not HELPER.search(f["path"])
              and (wanted is None or PART.sub("", f["path"]) == PART.sub("", wanted))]
     models = {}
     for f in sorted(files, key=lambda f: f["name"]):
@@ -498,6 +530,9 @@ def fit_warning(name, size, vram, ram):
     """Why a model may not run here, or None."""
     if not vram:
         return None
+    made_for = [int(n) for n in re.findall(r"(\d+)gb", name.lower())]
+    if made_for and min(made_for) > round(vram / GB):
+        return f"This file is made for cards with {min(made_for)} GB, and yours has {vram / GB:.0f} GB. It may not start."
     if size > vram * 0.9 and not any(k in name.lower() for k in SPLITS_TO_RAM):
         return (f"This file is {size / GB:.1f} GB and your graphics card has {vram / GB:.0f} GB. "
                 "As far as this app knows, Basalt cannot keep part of this model in RAM, so it probably will not start.")
@@ -542,6 +577,29 @@ class Models:
 
     def warning(self, f, vram, ram):
         return fit_warning(f["name"], f["size"], vram, ram)
+
+    def fit(self, f, vram, ram):
+        """How a file suits this PC: "good", "tight", "big", or "" when that is not known."""
+        if not vram or not ram or "-v4" in f["name"].lower():
+            return ""
+        if self.warning(f, vram, ram):
+            return "big"
+        return "good" if f["size"] <= max(vram * 0.9, vram + ram * 0.8) else "tight"
+
+    def suggestions(self, vram, ram):
+        """[(title, about, repo, file, fit)] for this PC, without the ones that are too big for it."""
+        out = []
+        for title, about, repo, files in SUGGESTED.get(self.key, ()):
+            files = [{"name": n, "size": size} for n, size in files]
+            f = files[self.best(files, vram, ram)]
+            fit = self.fit(f, vram, ram)
+            if fit != "big":
+                out.append((title, about, repo, f, fit))
+        return out
+
+    def api_name(self):
+        """What other programs call the model in use, or None."""
+        return self.setting("alias", "local") if self.current() else None
 
     def context(self):
         return self.setting("max-context", 32768)
@@ -722,6 +780,18 @@ class LlamaCpp(Models):
         if ram and f["size"] > vram + ram * 0.8:
             return f"This file is {f['size'] / GB:.1f} GB, more than your graphics card and free RAM can hold. It may not start."
 
+    def fit(self, f, vram, ram):
+        if not ram:
+            return ""
+        if self.warning(f, vram, ram):
+            return "big"
+        # Mixture-of-experts models stay quick with a part in RAM. Other large ones get slow.
+        shares = f["size"] < 6 * GB or re.search(r"-a\d+b|gpt-oss", f["name"], re.I)
+        return "good" if f["size"] < vram * 0.8 + (ram * 0.6 if shares else 0) else "tight"
+
+    def api_name(self):
+        return self.alias() if self.current() else None
+
     def prepare(self, cancel, progress=lambda *a: None, say=lambda text: None):
         mark = self.root / "version.txt"
         if self.exe.exists() and mark.exists() and mark.read_text("utf-8").strip() == self.VERSION:
@@ -803,6 +873,9 @@ class Ollama(Models):
     def current(self):
         names = self.models
         return self.s["ollama_model"] if self.s["ollama_model"] in names else names[0] if names else None
+
+    def api_name(self):
+        return self.current()
 
     def select(self, name):
         self.s.data["ollama_model"] = name

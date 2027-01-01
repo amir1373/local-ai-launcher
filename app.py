@@ -20,7 +20,7 @@ if WIN:
 else:
     import tray_linux as tray
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 TITLE = "Local AI"
 BG, SIDE, CARD, FIELD, LINE = "#0f1115", "#14171d", "#191d25", "#232833", "#272d39"
 TEXT, DIM, FAINT = "#eceef3", "#98a1b3", "#667085"
@@ -28,6 +28,7 @@ SANS, MONO = ("Segoe UI", "Consolas") if WIN else ("Ubuntu", "Ubuntu Mono")
 BLUE, BLUE_HOVER, GREEN, AMBER, RED = "#3b76f6", "#2f63d8", "#35c98a", "#f0b429", "#ff6f6f"
 MAX_LINES = 3000
 CONTEXTS = {f"{n}K": n * 1024 for n in (16, 32, 64, 128, 256)}
+FIT = {"good": ("Fits your PC", GREEN), "tight": ("Tight, may be slow", AMBER), "big": ("Too big", RED), "": ("", FAINT)}
 STATE_TEXT = {"ready": "Running", "starting": "Starting", "off": "Off"}
 STATE_COLOR = {"ready": GREEN, "starting": AMBER, "off": FAINT}
 
@@ -127,7 +128,7 @@ class App(ctk.CTk):
         self.installer = core.Installer(self.s, self.updater, self.engine)
         self.coder = core.Coder(self.s, self.engine)
         self.states, self.listed = {}, None
-        self.found, self.release, self.speed = [], None, None
+        self.found, self.release, self.speed, self.measured = [], None, None, False
         for w in self.winfo_children():
             w.destroy()
         self.everything = *self.services, self.coder.service
@@ -144,7 +145,7 @@ class App(ctk.CTk):
         self.logo = ctk.CTkImage(Image.open(asset("logo.png")), size=(30, 30))
         ctk.CTkLabel(brand, text="", image=self.logo).pack(side="left")
         label(brand, TITLE, 16, weight="bold").pack(side="left", padx=(10, 0))
-        self.nav, self.pages = {}, {}
+        self.nav, self.pages, self.get_buttons, self.connect = {}, {}, [], {}
         for name in ("Home", "Models", "Code", "Logs", "Updates"):
             b = ctk.CTkButton(side, text=name, anchor="w", height=36, corner_radius=8, font=font(13), fg_color="transparent",
                               hover_color=FIELD, text_color=DIM, command=lambda n=name: self.show(n))
@@ -249,8 +250,8 @@ class App(ctk.CTk):
         add = card(page)
         if not self.engine.service.external:
             add.pack(fill="both", expand=True)
-        label(add, "Add a model from a link", 13, weight="bold").pack(anchor="w", padx=18, pady=(14, 2))
-        label(add, f"Paste a Hugging Face page that has {self.engine.ext} files.", 12, DIM).pack(anchor="w", padx=18, pady=(0, 8))
+        label(add, "Add a model", 13, weight="bold").pack(anchor="w", padx=18, pady=(14, 2))
+        label(add, f"Pick a suggestion, or paste a Hugging Face page that has {self.engine.ext} files.", 12, DIM).pack(anchor="w", padx=18, pady=(0, 8))
         row = ctk.CTkFrame(add, fg_color="transparent")
         row.pack(fill="x", padx=18)
         self.link = ctk.CTkEntry(row, height=34, corner_radius=8, fg_color=FIELD, border_color=LINE, border_width=1,
@@ -261,13 +262,51 @@ class App(ctk.CTk):
         self.b_find = button(row, "Find files", self.find_files)
         self.b_find.pack(side="left")
         foot = ctk.CTkFrame(add, fg_color="transparent")
-        foot.pack(side="bottom", fill="x", padx=18, pady=(6, 16))
+        foot.pack(side="bottom", fill="x", padx=18, pady=(6, 14))
+        label(foot, "Sizes are downloads. The fit is an estimate.", 12, FAINT).pack(side="left")
         self.b_get = button(foot, "Download and load", self.get_model, True, width=150)
-        self.b_get.pack(side="right")
+        self.b_back = button(foot, "Suggestions", self.show_suggestions, width=110)
         self.list = ctk.CTkScrollableFrame(add, fg_color="transparent", scrollbar_button_color=LINE,
                                            scrollbar_button_hover_color=FAINT)
         self.list.pack(fill="both", expand=True, padx=(12, 8), pady=(8, 0))
         self.refresh_models()
+
+    def clear_list(self, results):
+        """Empties the list for search results, or for suggestions, which bring their own buttons."""
+        for w in self.list.winfo_children():
+            w.destroy()
+        self.b_get.pack_forget()
+        self.b_back.pack_forget()
+        if results:
+            self.b_get.pack(side="right")
+            self.b_back.pack(side="right", padx=8)
+        else:
+            self.found = []
+        self.get_buttons = []
+        self.list._parent_canvas.yview_moveto(0)
+
+    def show_suggestions(self):
+        self.clear_list(False)
+        names = self.engine.names()
+        items = self.engine.suggestions(*self.memory())
+        best = next((i for i, item in enumerate(items) if item[4] == "good"), None)
+        for i, (title, about, repo, f, fit) in enumerate(items):
+            row = ctk.CTkFrame(self.list, fg_color="transparent")
+            row.pack(fill="x", pady=(0, 10))
+            have = f["name"] in names
+            b = button(row, "Load" if have else "Download", lambda repo=repo, n=f["name"]: self.get_suggested(repo, n), height=30)
+            b.pack(side="right", padx=(10, 6))
+            text, color = ("On this PC", DIM) if have else FIT[fit]
+            label(row, text, 12, color).pack(side="right")
+            left = ctk.CTkFrame(row, fg_color="transparent")
+            left.pack(side="left", padx=(6, 0))
+            label(left, f"{title}   {f['size'] / GB:.1f} GB", 13).pack(anchor="w")
+            label(left, about, 12, DIM).pack(anchor="w", pady=(1, 0))
+            self.get_buttons.append((b, i == best and not have))
+        if not items:
+            label(self.list, "No suggestions for this PC. Paste a link to a smaller model.", 12, FAINT).pack(anchor="w", padx=6)
+        if self.states:  # not while the window is being built
+            self.buttons()
 
     def code_page(self, page):
         top = card(page)
@@ -279,6 +318,21 @@ class App(ctk.CTk):
                     "It asks before each change and command.", 12, DIM, justify="left", wraplength=400).pack(anchor="w", pady=(4, 0))
         self.b_open = button(top, "Choose folder", self.choose_folder, True, width=130)
         self.b_open.pack(side="right", padx=18)
+        other = card(page)
+        other.pack(fill="x", pady=(0, 14))
+        label(other, "Use the model in other apps", 13, weight="bold").pack(anchor="w", padx=18, pady=(14, 2))
+        label(other, "For apps that accept an OpenAI-compatible server. If one asks for an API key, type anything.", 12, DIM,
+              ).pack(anchor="w", padx=18, pady=(0, 8))
+        self.connect = {}
+        for name in ("Address", "Model name"):
+            row = ctk.CTkFrame(other, fg_color="transparent")
+            row.pack(fill="x", padx=18, pady=(0, 6 if name == "Address" else 14))
+            label(row, name, 12, DIM, width=84, anchor="w").pack(side="left")
+            b = button(row, "Copy", lambda n=name: self.copy_connect(n), height=28, width=64)
+            b.pack(side="right")
+            value = label(row, "", 12, anchor="w")
+            value.pack(side="left", fill="x", expand=True)
+            self.connect[name] = value, b
         label(page, "Recent folders", 13, DIM, "bold").pack(anchor="w", pady=(0, 8))
         self.recent = ctk.CTkFrame(page, fg_color="transparent")
         self.recent.pack(fill="x")
@@ -291,7 +345,7 @@ class App(ctk.CTk):
     def show_recent(self):
         for row in self.recent.winfo_children():
             row.destroy()
-        folders = self.s["code_folders"]
+        folders = self.s["code_folders"][:3]
         if not folders:
             label(self.recent, "Folders you open show up here.", 12, FAINT).pack(anchor="w")
         for f in folders:
@@ -299,6 +353,14 @@ class App(ctk.CTk):
             ctk.CTkButton(self.recent, text=f"{path.name}    {path.parent}", anchor="w", height=38, corner_radius=8, font=font(12),
                           fg_color=CARD, hover_color=LINE, text_color=TEXT, text_color_disabled=FAINT, border_width=1,
                           border_color=LINE, command=lambda f=f: self.open_code(f)).pack(fill="x", pady=(0, 6))
+
+    def copy(self, text, what):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.status.configure(text=what)
+
+    def copy_connect(self, name):
+        self.copy(self.connect[name][0].cget("text"), f"Copied the {name.lower()}.")
 
     def menu(self, parent, values, **kw):
         return ctk.CTkOptionMenu(parent, values=values, height=34, corner_radius=8, fg_color=FIELD, button_color=FIELD,
@@ -336,9 +398,8 @@ class App(ctk.CTk):
                 self.log_shown = svc
 
     def copy_log(self):
-        self.clipboard_clear()
-        self.clipboard_append(self.log_shown.box.get("1.0", "end-1c"))
-        self.status.configure(text=f"Copied the {self.log_shown.name} log.")
+        self.copy(core.hide_private(self.log_shown.box.get("1.0", "end-1c")),
+                  f"Copied the {self.log_shown.name} log without your user name, emails and keys. Check it before you post it.")
 
     def updates_page(self, page):
         top = card(page)
@@ -495,6 +556,10 @@ class App(ctk.CTk):
             m["Graphics temperature"].set(f"{u['temp'] or 0:.0f} \u00b0C{watts}", (u["temp"] or 0) / 100, 0.85)
         m["Last reply speed"].set(f"{self.speed:.0f} tokens/s" if self.speed else "--", (self.speed or 0) / 120, 1.1)
         self.warn_memory(u)
+        if not self.measured:  # the suggestions depend on how much memory there is
+            self.measured = True
+            if not self.found:
+                self.show_suggestions()
         if self.engine.service.external and self.engine.names() != self.listed:
             self.listed = self.engine.names()
             self.refresh_models()
@@ -549,8 +614,8 @@ class App(ctk.CTk):
             b.configure(state="normal" if ok else "disabled", fg_color=BLUE if primary and ok else FIELD)
         on(self.b_main, not self.busy or self.busy == "Start" and stop)
         on(self.b_chat, self.states.get(self.webui.name, ("off",))[0] == "ready")
-        for b in (self.b_load, self.b_find):
-            on(b, not self.busy and mode != "setup")
+        on(self.b_find, not self.busy and mode != "setup")
+        on(self.b_load, not self.busy and mode != "setup" and engine.names())
         on(self.b_check, not self.busy)
         on(self.b_delete, not self.busy and self.engine.files())
         self.engine_pick.configure(state="disabled" if self.busy else "normal")
@@ -561,6 +626,15 @@ class App(ctk.CTk):
         on(self.b_app, not self.busy and self.new_app)
         on(self.b_context, not self.busy and self.engine.current())
         on(self.b_get, not self.busy and self.found)
+        for b, best in self.get_buttons:
+            ok = not self.busy and mode != "setup"
+            b.configure(state="normal" if ok else "disabled", fg_color=BLUE if best and ok else FIELD,
+                        hover_color=BLUE_HOVER if best else LINE)
+        model = engine.api_name()
+        for name, text in (("Address", engine.url), ("Model name", model or "No model yet")):
+            value, b = self.connect[name]
+            value.configure(text=text)
+            on(b, name == "Address" or model)
         on(self.b_update, not self.busy and self.release)
 
     def tail(self):
@@ -673,6 +747,8 @@ class App(ctk.CTk):
         self.pick.configure(values=names or ["No models yet"])
         self.pick.set(now if now in names else names[0] if names else "No models yet")
         self.context.set(f"{(self.engine.context() or 32768) // 1024}K")
+        if not self.found:
+            self.show_suggestions()
 
     def set_context(self):
         tokens = int(self.context.get().removesuffix("K")) * 1024
@@ -721,14 +797,19 @@ class App(ctk.CTk):
         link = self.link.get()
 
         def show(files):
+            self.clear_list(True)
             self.found = files
             self.choice.set(self.engine.best(files, *self.memory()))
-            for w in self.list.winfo_children():
-                w.destroy()
             for i, f in enumerate(files):
-                ctk.CTkRadioButton(self.list, text=f"{f['name']}   {f['size'] / GB:.1f} GB", value=i, variable=self.choice,
+                row = ctk.CTkFrame(self.list, fg_color="transparent")
+                row.pack(fill="x", pady=5)
+                text, color = FIT[self.engine.fit(f, *self.memory())]
+                label(row, text, 12, color).pack(side="right", padx=(10, 6))
+                ctk.CTkRadioButton(row, text=f"{f['name']}   {f['size'] / GB:.1f} GB", value=i, variable=self.choice,
                                    font=font(12), text_color=TEXT, fg_color=BLUE, hover_color=BLUE_HOVER, border_color=FAINT,
-                                   radiobutton_width=18, radiobutton_height=18).pack(anchor="w", pady=5)
+                                   radiobutton_width=18, radiobutton_height=18).pack(side="left")
+            self.update_idletasks()
+            self.list._parent_canvas.yview_moveto(max(self.choice.get() - 1, 0) / len(files))  # shows the chosen one
             self.status.configure(text=f"Found {len(files)} file{'s' * (len(files) != 1)}. Pick one to download.")
             self.buttons()
         self.work("Search", lambda: core.list_hf_files(link, self.engine.ext), show)
@@ -737,8 +818,19 @@ class App(ctk.CTk):
         """Bytes of graphics memory (known for NVIDIA cards) and RAM."""
         return (self.stats.get("vram_total") or 0) * 1024 ** 2, self.stats.get("ram_total", 0)
 
-    def get_model(self):
-        f = self.found[self.choice.get()]
+    def get_suggested(self, repo, name):
+        if name in self.engine.names():
+            return self.load_model(name)
+
+        def job():
+            f = next((f for f in core.list_hf_files(repo, self.engine.ext) if f["name"] == name), None)
+            if not f:
+                raise Problem("This model is no longer on Hugging Face under that name. Paste a link to another one.")
+            return f
+        self.work("Search", job, self.get_model)
+
+    def get_model(self, f=None):
+        f = f or self.found[self.choice.get()]
         warning = self.engine.warning(f, *self.memory())
         if warning and not messagebox.askyesno(TITLE, warning + "\n\nDownload it anyway?", default="no", parent=self):
             return

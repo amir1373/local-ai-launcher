@@ -62,7 +62,8 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:15px;padding-
     <div><h3>Codes in your project</h3><p>Choose a folder and ask for changes. OpenCode uses your local model and asks before it edits a file or runs a command.</p></div>
     <div><h3>Fits your PC</h3><p>Basalt for RTX 50 cards, llama.cpp for everything else, or the Ollama or Strata you already have.</p></div>
     <div><h3>Keeps chats and code on your PC</h3><p>What it starts listens only on your own computer, so other devices cannot reach it.</p></div>
-    <div><h3>Adds models from a link</h3><p>Paste a Hugging Face page, pick a file, and it downloads, checks and loads it.</p></div>
+    <div><h3>Suggests models that fit</h3><p>Download one with a button, or paste any Hugging Face link and see which files fit your PC.</p></div>
+    <div><h3>Works with other apps</h3><p>Copy the address and model name into editor extensions and other tools.</p></div>
     <div><h3>Shows what is going on</h3><p>Live graphs for processor, memory, reply speed and NVIDIA cards, plus logs.</p></div>
     <div><h3>Updates itself and Basalt</h3><p>If a new version does not start, the old one stays.</p></div>
   </div>
@@ -75,12 +76,12 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:15px;padding-
       <ol>
         <li><b>Windows:</b> put <code>LocalAI.exe</code> in its own folder on a drive with plenty of space, and open it.<br><b>Ubuntu:</b> run this once in the download folder (for ARM64, write <code>arm64</code>). Later you find Local AI in your applications menu.<br><code>mkdir -p ~/LocalAI &amp;&amp; tar xzf LocalAI-linux-x64.tar.gz -C ~/LocalAI &amp;&amp; ~/LocalAI/LocalAI</code></li>
         <li>Press <b>Set up</b>. This takes a few minutes.</li>
-        <li>On the <b>Models</b> page, paste a model link and press <b>Find files</b>.</li>
-        <li>Press <b>Download and load</b>, then <b>Open chat</b> or <b>Code</b>.</li>
+        <li>On the <b>Models</b> page, press <b>Download</b> next to a suggestion that fits your PC.</li>
+        <li>When it has loaded, press <b>Open chat</b> or <b>Code</b>.</li>
       </ol>
       <p class="dim">The Windows app is not code-signed, so Windows may warn you the first time.</p>
     </div>
-    <img src="models.png" width="920" height="640" alt="The Models page, with files found from a Hugging Face link">
+    <img src="models.png" width="920" height="640" alt="The Models page, with suggested models that fit the PC">
   </div>
 </section>
 
@@ -101,8 +102,6 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:15px;padding-
   <div class="row"><div><h3>llama.cpp</h3><p>Runs <code>.gguf</code> models on most PCs. Made by the ggml project.</p></div><a href="https://github.com/ggml-org/llama.cpp">llama.cpp on GitHub</a></div>
   <div class="row"><div><h3>Open WebUI</h3><p>The chat page in your browser. Made by the Open WebUI project.</p></div><a href="https://github.com/open-webui/open-webui">Open WebUI on GitHub</a></div>
   <div class="row"><div><h3>OpenCode</h3><p>The coding assistant in your browser. Made by the OpenCode project.</p></div><a href="https://github.com/anomalyco/opencode">OpenCode on GitHub</a></div>
-  <div class="row"><div><h3>A Basalt model for 8 GB cards</h3><p>Pick <code>Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt</code>, or paste the page link into the app.</p></div><a href="https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt">Model files</a></div>
-  <div class="row"><div><h3>A llama.cpp model for 32 GB of RAM</h3><p>Pick the file ending in <code>Q4_K_M.gguf</code>. Good for code.</p></div><a href="https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF">Model files</a></div>
   <div class="row"><div><h3>Source code</h3><p>MIT license. Bug reports and pull requests are welcome.</p></div><a href="https://github.com/amir1373/local-ai-launcher">Local AI on GitHub</a></div>
 </section>
 
