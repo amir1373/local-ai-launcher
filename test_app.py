@@ -1,5 +1,6 @@
 """Opens the real window without starting anything. Skipped where there is no screen."""
 import tkinter
+import traceback
 
 import pytest
 
@@ -22,9 +23,10 @@ def window(tmp_path_factory):
         if "display" not in str(e):
             raise
         pytest.skip(f"no screen: {e}")
+    w.errors = []  # Tk drops what a callback raises, so until() checks this
     for name in ("showerror", "askyesno", "askokcancel", "askyesnocancel"):  # a real one would wait for a click forever
-        setattr(app.messagebox, name, lambda title, text, name=name, **k: pytest.fail(f"{name}: {text}"))
-    w.report_callback_exception = lambda kind, e, trace: pytest.fail(f"{kind.__name__}: {e}")
+        setattr(app.messagebox, name, lambda title, text, name=name, **k: w.errors.append(f"{name}: {text}"))
+    w.report_callback_exception = lambda kind, e, trace: w.errors.append("".join(traceback.format_exception(e)))
     yield w
     w.quit_now()
 
@@ -36,6 +38,7 @@ def until(w, ok):
     while not ok():
         assert not stop, "waited too long"
         w.update()
+        assert not w.errors, w.errors.pop()
     w.after_cancel(timer)
 
 
