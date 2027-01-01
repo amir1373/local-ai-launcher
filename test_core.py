@@ -64,7 +64,8 @@ def test_start_works_while_the_log_is_open(tmp_path):
         held.write(b"old\n")
         held.flush()
         assert svc.start().wait(20) == 0
-    assert log.read_bytes().split() == [b"old", b"hello"]
+    # Windows cannot move a file that is open, so the new lines go after the old ones.
+    assert log.read_bytes().split() == ([b"old", b"hello"] if core.WIN else [b"hello"])
 
 
 def test_log_tail(tmp_path):
