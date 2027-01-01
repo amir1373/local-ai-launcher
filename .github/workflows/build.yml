@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy xvfb imagemagick fonts-ubuntu
           .venv/bin/python -m pip install -r requirements.txt
-          xvfb-run -a .venv/bin/python -m pytest -q -rs
+          xvfb-run -a timeout 300 .venv/bin/python -m pytest -q -rs -o faulthandler_timeout=60
           sh build.sh
           ./LocalAI --check
           xvfb-run -a -s "-screen 0 1100x760x24" sh -c './LocalAI & sleep 15; import -window root window.png; kill -0 $! && kill $!'

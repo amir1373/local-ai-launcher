@@ -22,6 +22,8 @@ def window(tmp_path_factory):
         if "display" not in str(e):
             raise
         pytest.skip(f"no screen: {e}")
+    for name in ("showerror", "askyesno", "askokcancel", "askyesnocancel"):  # a real one would wait for a click forever
+        setattr(app.messagebox, name, lambda title, text, name=name, **k: pytest.fail(f"{name}: {text}"))
     w.report_callback_exception = lambda kind, e, trace: pytest.fail(f"{kind.__name__}: {e}")
     yield w
     w.quit_now()
