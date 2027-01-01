@@ -86,9 +86,9 @@ After that, **Local AI** is in your applications menu.
 
 ### What has been tested
 
-Before each release, llama.cpp, OpenCode and Open WebUI are installed, started and stopped for real on Windows, Ubuntu x64 and Ubuntu ARM64, using the processor only. Basalt is tested by hand on Windows with an RTX 50 laptop card.
+Before each release, llama.cpp, OpenCode and Open WebUI are installed, started and stopped for real on Windows, Ubuntu x64 and Ubuntu ARM64, using the processor only. Ollama is tested for real on Ubuntu x64. Basalt is tested by hand on Windows with an RTX 50 laptop card.
 
-Not tested yet: Basalt on Linux, and llama.cpp on AMD and Intel cards. Ollama and Strata were tested only against stand-ins. Reports are welcome.
+Not tested yet: Basalt on Linux, and llama.cpp on AMD and Intel cards. Strata was tested only against a stand-in. Reports are welcome.
 
 ## What it downloads
 
