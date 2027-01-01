@@ -2,6 +2,7 @@
 
     python live_test.py           about 650 MB of downloads
     python live_test.py --chat    also installs Open WebUI, about 2 GB more
+    python live_test.py --ollama  asks an Ollama that is already running and has a model
 """
 import shutil
 import sys
@@ -15,7 +16,23 @@ import core
 MODEL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/blob/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 
 
+def ollama():
+    with tempfile.TemporaryDirectory() as folder:
+        engine, never = core.Ollama(core.Settings(Path(folder) / "settings.json")), threading.Event()
+        core.start_all([engine.service], never)
+        name, context = engine.for_code()
+        ask = {"model": name, "messages": [{"role": "user", "content": "What is the capital of France?"}]}
+        reply = core.get_json(engine.url + "/chat/completions", 300, body=ask)["choices"][0]["message"]["content"]
+        print(f"Ollama ran {name} with {context} tokens of context and said: {reply}")
+        assert "Paris" in reply
+        engine.service.stop()
+        time.sleep(3)
+        assert not core.get_json(engine.base + "/api/ps")["models"], "Stop did not free the model"
+
+
 def main():
+    if "--ollama" in sys.argv:
+        return ollama()
     folder = Path(tempfile.mkdtemp(prefix="local-ai-"))
     s = core.Settings(folder / "settings.json")
     for key, name in (("basalt_app", "Basalt/app"), ("llamacpp", "LlamaCpp"), ("openwebui", "OpenWebUI"), ("opencode", "OpenCode")):

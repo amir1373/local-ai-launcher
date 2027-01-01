@@ -1,92 +1,135 @@
 <p align="center"><img src="assets/logo.png" width="96" alt=""></p>
 <h1 align="center">Local AI</h1>
-<p align="center">Run a private AI chat on your own Windows PC. One small app, no terminal.</p>
+<p align="center">Chat and code with an AI model on your own PC. One small app for Windows and Ubuntu.</p>
 <p align="center"><a href="https://amir1373.github.io/local-ai-launcher/">Download page</a></p>
 
 ![The Local AI home page, with a Start button and live usage graphs](docs/home.png)
 
-Local AI sets up and runs two open source programs for you:
+Local AI sets up and runs three open source programs for you:
 
-- **[Basalt](https://github.com/jesdga95/basalt)** runs the model on your NVIDIA graphics card.
-- **[Open WebUI](https://github.com/open-webui/open-webui)** gives you a chat page in your browser.
+- **A model engine.** [Basalt](https://github.com/jesdga95/basalt) on NVIDIA RTX 50 cards, or [llama.cpp](https://github.com/ggml-org/llama.cpp) on nearly everything else. It can also use [Ollama](https://github.com/ollama/ollama) or [Strata](https://github.com/Niko1221/Strata) if you already have one of them.
+- **[Open WebUI](https://github.com/open-webui/open-webui)**, a chat page in your browser.
+- **[OpenCode](https://github.com/anomalyco/opencode)**, a coding assistant in your browser that reads, edits and runs code in a folder you choose.
 
 ## What it does
 
 - **Sets everything up** with one button, in one folder.
-- **Starts and stops** both programs, with no console windows.
-- **Shows live usage:** graphics card, memory, temperature, processor and reply speed.
-- **Adds models from a link.** Paste a Hugging Face page, pick a file, and it downloads, checks and loads it. Interrupted downloads continue where they stopped.
+- **Starts and stops** everything, with no console windows. On Windows it can stay beside the clock.
+- **Opens a project to code in.** Press **Code**, choose a folder, and ask for changes. OpenCode uses only your local model and asks before it edits a file or runs a command.
+- **Switches engines** from a menu. The chat page and OpenCode follow.
+- **Adds models from a link.** Paste a Hugging Face page, pick a file, and it downloads, checks and loads it. Interrupted downloads continue where they stopped. It deletes models too.
+- **Shows live usage:** processor, memory and reply speed, plus load, memory and temperature for NVIDIA cards.
 - **Sets the context size**, which is how much of a chat the model can hold.
-- **Warns you when memory runs low**, and names the programs using the most.
-- **Updates Basalt** from its official releases. If the new version fails its checks, the old one comes back.
-- **Shows the logs** of both programs, with warnings and errors in color.
+- **Warns you when memory runs low** with Basalt, and names the programs using the most.
+- **Updates itself and Basalt.** If a new version does not start, the old one stays.
+- **Shows the logs**, with warnings and errors in color.
 
-Your chats stay on your PC. Both programs listen only on `127.0.0.1`, so other devices cannot reach them. Open WebUI accepts requests only from its own page, not from other websites open in your browser.
+Your chats and code stay on your PC unless you turn on something that goes online, such as web search. What this app starts listens only on `127.0.0.1`, so other devices cannot reach it. Open WebUI accepts requests only from its own page, and OpenCode needs a password that the app fills in for you.
+
+## Which engine?
+
+| Engine | Works on | Models | Who installs it |
+|---|---|---|---|
+| Basalt | NVIDIA RTX 50 cards, driver 580 or newer. On Linux, Ubuntu 24.04 or newer. | `.basalt` | This app |
+| llama.cpp | NVIDIA, AMD and Intel cards, or just the processor | `.gguf` | This app |
+| Ollama | Wherever Ollama runs | The ones in your Ollama | You |
+| Strata | Wherever Strata runs | The one open in Strata | You |
+
+The app picks Basalt when your card supports it and llama.cpp when it does not. You can change it at the top of the **Models** page.
 
 ## What you need
 
-- Windows 10 or 11, 64-bit
-- An NVIDIA **RTX 50-series** (Blackwell) card with driver 580 or newer. Basalt does not run on older cards.
-- About 8 GB of disk space, plus the model (often around 25 GB)
-- 32 GB of RAM for the models suggested below
+- Windows 10 or 11 (64-bit), or Ubuntu 22.04 or newer on x64 or ARM64
+- About 8 GB of disk space, plus the model (up to 25 GB for the large ones)
+- 32 GB of RAM for the larger models below. Small models need much less.
 
 ## Get started
 
-1. Download `LocalAI.exe` from the [latest release](../../releases/latest) and put it in its own folder on a drive with plenty of space. Everything is installed in that folder.
-2. Open it and press **Set up**. This takes a few minutes.
-3. On the **Models** page, paste a link and press **Find files**. For an 8 GB card, try `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt` from `https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt`.
-4. Press **Download and load**, then **Open chat**. Open WebUI asks you to create a login, which is stored only on your PC.
+### Windows
 
-The `.exe` is not code-signed, so Windows may warn you the first time. You can also [build it yourself](#build-it-yourself).
+1. Download `LocalAI.exe` from the [latest release](../../releases/latest) and put it in its own folder on a drive with plenty of space. Everything is installed in that folder.
+2. Open it. The `.exe` is not code-signed, so Windows may warn you the first time.
+
+### Ubuntu
+
+Download the file for your processor from the [latest release](../../releases/latest), then run this once in the download folder. For ARM64, replace `x64` with `arm64`.
+
+```sh
+mkdir -p ~/LocalAI && tar xzf LocalAI-linux-x64.tar.gz -C ~/LocalAI && ~/LocalAI/LocalAI
+```
+
+After that, **Local AI** is in your applications menu.
+
+### Then, on both
+
+1. Press **Set up**. This takes a few minutes.
+2. On the **Models** page, paste a link and press **Find files**. Some to try:
+   - Basalt, 8 GB card: `https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt`, file `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt`
+   - llama.cpp, 32 GB of RAM: `https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF`, file ending in `Q4_K_M.gguf`
+   - llama.cpp, a quick test on any PC: `https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF`. It is tiny, so do not expect good answers.
+3. Press **Download and load**, then **Open chat** or **Code**. Open WebUI asks you to create a login, which is stored only on your PC.
 
 ![The Models page, with files found from a Hugging Face link](docs/models.png)
 
 ## Good to know
 
-- **Only `.basalt` files work.** Basalt cannot run GGUF or safetensors files.
-- **Names show the card size.** `8GB` in a file name means it is made for an 8 GB card. The app warns you when a file looks too big.
-- **Out of memory?** Close other programs, such as your browser, or pick a smaller context size. The model needs a lot of RAM.
-- **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you load a model. You can also create it yourself.
-- **To uninstall,** stop everything and delete the folder. Basalt also keeps a small cache in `%USERPROFILE%\.cache\basalt`.
+- **Coding needs room.** Use a context size of 64K or more if your memory allows it. Small models make mistakes, so read the changes before you keep them.
+- **Only open projects you trust.** A project can hold its own `opencode.json`, which can change what OpenCode asks about.
+- **Allow always** in OpenCode stops it from asking about similar actions. **Allow once** is safer.
+- **Ollama:** the app lists only models that run on your PC. To code with one, set the context length in Ollama's settings to 32K or more. **Stop** frees the model's memory but leaves Ollama running.
+- **Strata:** open it and load a model first. The app expects it on port 8080 without an API key. You can change the port with `strata_port` in `settings.json`.
+- **Out of memory?** Close other programs, such as your browser, or pick a smaller context size or model.
+- **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you change a setting. You can also create it yourself.
+- **To uninstall,** stop everything and delete the folder. Basalt also keeps a small cache in `.cache/basalt` in your user folder. On Ubuntu, also delete `~/.local/share/applications/local-ai.desktop` and `~/.local/share/icons/local-ai.png`.
 
-`LocalAI.exe --start` opens the app and starts everything. `LocalAI.exe --stop` stops everything without opening a window.
+`LocalAI.exe --start` opens the app and starts everything. `LocalAI.exe --stop` stops everything without opening a window. On Ubuntu, use `LocalAI` instead.
+
+### What has been tested
+
+Before each release, llama.cpp, OpenCode and Open WebUI are installed, started and stopped for real on Windows, Ubuntu x64 and Ubuntu ARM64, using the processor only. Basalt is tested by hand on Windows with an RTX 50 laptop card.
+
+Not tested yet: Basalt on Linux, and llama.cpp on AMD and Intel cards. Ollama and Strata were tested only against stand-ins. Reports are welcome.
 
 ## What it downloads
 
 | What | From | Check |
 |---|---|---|
 | Basalt | GitHub releases | SHA-256 from GitHub |
+| NVIDIA cuBLAS, for Basalt | NVIDIA's download site | SHA-256 fixed in the code |
+| llama.cpp | GitHub releases | SHA-256 fixed in the code |
+| OpenCode | GitHub releases | SHA-256 fixed in the code |
 | uv | GitHub releases | SHA-256 fixed in the code |
-| NVIDIA cuBLAS | NVIDIA's download site | SHA-256 fixed in the code |
 | Open WebUI | PyPI, through uv | uv's own checks |
 | Models | Hugging Face | SHA-256 from Hugging Face |
+| New versions of this app | GitHub releases | SHA-256 from GitHub |
 
 A matching checksum means the file arrived intact. It does not mean a model is safe or accurate, so choose models from people you trust. Each program and model has its own license.
 
 ## Build it yourself
 
-You need Python 3.12 or newer.
+You need Python 3.12 or newer. On Ubuntu you also need `python3-venv` and `python3-tk`.
 
-```powershell
+```sh
 git clone https://github.com/amir1373/local-ai-launcher
 cd local-ai-launcher
-.\build.ps1
 ```
 
-To run the tests: `.venv\Scripts\python -m pytest`
+Then run `.\build.ps1` on Windows or `./build.sh` on Ubuntu. To run the tests, use `.venv\Scripts\python -m pytest` or `.venv/bin/python -m pytest`.
 
 | File | What is in it |
 |---|---|
 | `app.py` | The window |
-| `core.py` | Services, downloads, models, setup and updates |
-| `test_core.py` | Tests |
+| `core.py` | Engines, services, downloads, setup and updates |
+| `tray.py`, `tray_linux.py` | The icon beside the clock, and keeping the app to one window |
+| `test_core.py`, `test_app.py` | Tests |
+| `live_test.py` | Downloads the real programs and a small model, and has each of them answer |
 | `make_logo.py` | Draws the logo and icon |
 | `docs/` | The download page and its pictures |
 
 ## Contributing
 
-Bug reports and pull requests are welcome. For a bug, include your graphics card, your Windows version and the lines around the error on the **Logs** page. Logs can contain your Windows user name, so check them before you post.
+Bug reports and pull requests are welcome. For a bug, include your graphics card, your system, the engine and the lines around the error on the **Logs** page. Logs can contain your user name, so check them before you post.
 
 ## License
 
-[MIT](LICENSE). This is an independent project. It is not affiliated with Basalt, Open WebUI, NVIDIA or Hugging Face.
+[MIT](LICENSE). This is an independent project. It is not affiliated with Basalt, llama.cpp, Ollama, Strata, Open WebUI, OpenCode, NVIDIA or Hugging Face.

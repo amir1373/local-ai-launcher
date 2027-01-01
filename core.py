@@ -508,7 +508,7 @@ def fit_warning(name, size, vram, ram):
 
 def best_gguf(files, vram, ram):
     """The largest file that fits the graphics card, but at least the common Q4_K_M quality when RAM can hold the rest."""
-    fits = [i for i, f in enumerate(files) if f["size"] < vram * 0.8]
+    fits = [i for i, f in enumerate(files) if f["size"] < vram * 0.8 and not re.search(r"f16|f32", f["name"], re.I)]
     q4 = [i for i, f in enumerate(files) if "q4_k_m" in f["name"].lower() and f["size"] < vram * 0.8 + ram * 0.6]
     return max(fits + q4, key=lambda i: files[i]["size"], default=0)
 

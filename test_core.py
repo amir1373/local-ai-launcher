@@ -305,7 +305,7 @@ def test_gguf_files_on_hugging_face(monkeypatch):
 
 
 def test_best_gguf():
-    files = [{"name": n, "size": s * core.GB} for n, s in (("m-Q2_K.gguf", 10), ("m-Q4_K_M.gguf", 17), ("m-Q8_0.gguf", 30))]
+    files = [{"name": n, "size": s * core.GB} for n, s in (("m-Q2_K.gguf", 10), ("m-Q4_K_M.gguf", 17), ("m-Q8_0.gguf", 30), ("m-BF16.gguf", 35))]
     pick = lambda vram, ram: files[core.best_gguf(files, vram * core.GB, ram * core.GB)]["name"]
     assert pick(8, 32) == "m-Q4_K_M.gguf" and pick(48, 32) == "m-Q8_0.gguf" and pick(0, 8) == "m-Q2_K.gguf"
 
