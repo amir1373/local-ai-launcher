@@ -474,6 +474,22 @@ def test_card_memory(monkeypatch):
         core.card_memory.cache_clear()
 
 
+def test_note_speed(tmp_path):
+    s = core.Settings(tmp_path / "settings.json")
+    s.data["llamacpp"] = str(tmp_path / "l")
+    e = core.LlamaCpp(s)
+    assert e.note_speed(100, 40) is None  # no model
+    e.dir.mkdir(parents=True)
+    for n in ("a.gguf", "b.gguf"):
+        (e.dir / n).write_bytes(b"1")
+    e.select("a.gguf")
+    assert [e.note_speed(*x) for x in ((100, 40), (100, 44), (5, 900), (100, 30), (100, 6), (100, 25), (100, 6))] == [None] * 7
+    assert e.note_speed(100, 6) == 44 and core.LlamaCpp(s).read()["best"] == {"a.gguf": 44} and e.note_speed(100, 43) is None
+    e.select("b.gguf")
+    assert e.note_speed(100, 6) is None and e.note_speed(100, 6) is None  # its own usual speed
+    assert e.current() == "b.gguf"
+
+
 @pytest.mark.skipif(not core.WIN, reason="Windows only")
 def test_windows_lists_its_cards():
     assert all(name and own >= 0 for name, own in core.windows_cards())

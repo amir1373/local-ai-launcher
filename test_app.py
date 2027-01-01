@@ -84,7 +84,9 @@ def test_ready_to_start_once_installed(window):
 
 def test_suggestions_and_search_results(window, monkeypatch):
     w, asked = window, []
-    w.stats = {"vram_total": 8192, "ram_total": 32 * core.GB}
+    pc = {**core.usage(), "vram_total": 8192, "gpu": 0, "vram_used": 0, "temp": 0, "ram_total": 32 * core.GB}
+    monkeypatch.setattr(core, "usage", lambda: dict(pc))  # the window looks again on its own
+    w.stats = pc
     w.show_suggestions()
     assert len(w.get_buttons) == 4 and [best for _, best in w.get_buttons] == [True, False, False, False]
     assert w.get_buttons[0][0].cget("state") == "normal" and not w.b_get.winfo_manager()
@@ -146,3 +148,24 @@ def test_picture_file_comes_with_the_model(window, monkeypatch):
     w.get_model({**model, "parts": [model], "vision": part})
     until(w, lambda: not w.busy and len(got) == 3)
     assert got == ["see.gguf.mmproj", "see.gguf", "load see.gguf"] and w.engine.sees("see.gguf")
+
+
+def test_slow_replies_are_noticed(window, monkeypatch):
+    w = window
+    w.engine.select("a.gguf")
+    line = "0.1 I slot print_timing: id  0 | task 0 |        eval time =   13221.68 ms /   120 tokens (  111.11 ms per token, {:8.2f} tokens per second)"
+    prompt = "0.1 I slot print_timing: id  0 | task 0 | prompt eval time =     570.08 ms /    18 tokens (   31.67 ms per token,     1.00 tokens per second)"
+    name, pc = w.engine.name, {**core.usage(), "low": ""}
+    monkeypatch.setattr(core.Service, "state", lambda self: ("ready" if self.name == name else "off", None))
+
+    def replies(*speeds):
+        lines = [x for s in speeds for x in (prompt, line.format(s))]
+        monkeypatch.setattr(w.services[0].tail, "read", lambda: (False, [lines.pop(0)] if lines else []))
+        until(w, lambda: not lines)
+        w.draw({s.name: s.state() for s in w.everything}, pc)
+    replies(44, 43)
+    assert w.speed == 43 and not w.warning.winfo_manager()
+    replies(6, 6)
+    assert w.warning.winfo_manager() and "6 instead of 44" in w.warning_text.cget("text")
+    replies(42)
+    assert not w.warning.winfo_manager()

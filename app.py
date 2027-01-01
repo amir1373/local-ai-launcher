@@ -131,7 +131,7 @@ class App(ctk.CTk):
         self.coder = core.Coder(self.s, self.engine)
         self.backup = core.ChatBackup(self.webui)
         self.states, self.listed = {}, None
-        self.found, self.release, self.speed, self.measured = [], None, None, False
+        self.found, self.release, self.speed, self.usual, self.measured = [], None, None, None, False
         for w in self.winfo_children():
             w.destroy()
         self.everything = *self.services, self.coder.service
@@ -640,6 +640,13 @@ class App(ctk.CTk):
         self.buttons()
 
     def warn_memory(self, u):
+        if self.states[self.engine.name][0] != "ready":
+            self.usual = None
+        if not u["low"] and self.usual:
+            text = (f"Replies are much slower than usual: {self.speed:.0f} instead of {self.usual:.0f} tokens/s. Part of the model may "
+                    "have been moved out of the graphics card. Close games and other programs that use the card, then press Stop and Start.")
+            self.show_warning(text, AMBER)
+            return
         if not u["low"]:
             self.warning.pack_forget()
             return
@@ -647,8 +654,11 @@ class App(ctk.CTk):
         top = ", ".join(f"{name} {size / GB:.1f} GB" for name, size in u["top"])
         start = f"Out of memory: {free:.1f} GB free. Basalt refuses messages" if u["low"] == "full" else \
             f"Memory is low: {free:.1f} GB free. Basalt refuses messages"
-        self.warning_text.configure(text=f"{start} below {limit:.0f} GB. Close something you don't need. Using the most: {top}.",
-                                    text_color=RED if u["low"] == "full" else AMBER)
+        self.show_warning(f"{start} below {limit:.0f} GB. Close something you don't need. Using the most: {top}.",
+                          RED if u["low"] == "full" else AMBER)
+
+    def show_warning(self, text, color):
+        self.warning_text.configure(text=text, text_color=color)
         if not self.warning.winfo_manager():
             self.warning.pack(fill="x", pady=(0, 14), before=self.grid_box)
 
@@ -722,9 +732,11 @@ class App(ctk.CTk):
             if fresh:
                 box.delete("1.0", "end")
             for line in lines:
-                hit = re.search(r"\btg=\d+\s+([\d.]+)t/s|(?<!prompt )\beval time =.*?([\d.]+) tokens per second", line)
+                hit = re.search(r"\btg=\d+\s+([\d.]+)t/s|(?<!prompt )\beval time =.*?/\s*(\d+) tokens.*?([\d.]+) tokens per second", line)
                 if hit and svc is self.services[0]:
-                    self.speed = float(hit[1] or hit[2])
+                    self.speed = float(hit[1] or hit[3])
+                    if hit[2] and not fresh:  # a fresh log is from before
+                        self.usual = self.engine.note_speed(int(hit[2]), self.speed)
                 low = line.lower()
                 tag = "bad" if re.search(r"\b(error|critical|traceback)\b", low) and "no error" not in low \
                     else "warn" if "warn" in low else None

@@ -2,6 +2,7 @@
 
 ## 0.6.1
 
+- llama.cpp: when replies become much slower than usual for a model, the Home page says so and what to do about it.
 - The Models page now counts the memory of AMD and Intel graphics cards on Windows, and of AMD cards on Ubuntu, when it says which models fit your PC. Before, it only knew NVIDIA cards.
 - The app shows that something started or stopped much sooner.
 - New forms on GitHub to report a bug, or to say that your card works.

@@ -775,6 +775,9 @@ class Models:
         self.service = Service(self.name, self.app, [self.exe, "serve", "--config", "basalt_config.json"], settings["basalt_port"],
                                settings.path.parent / "logs" / "basalt.log", env=basalt_env(self.app), bat="Start Basalt.bat")
 
+    def note_speed(self, tokens, speed):
+        """Takes the speed of a reply. Returns this model's usual speed when the last two replies were far below it."""
+
     def prepare(self, cancel, progress=lambda *a: None, say=lambda text: None):
         """Gets what the engine needs before it starts."""
 
@@ -929,7 +932,7 @@ class LlamaCpp(Models):
     def __init__(self, settings):
         self.s, self.root = settings, Path(settings["llamacpp"])
         self.app, self.dir, self.config = self.root / "app", self.root / "models", self.root / "config.json"
-        self.exe = self.app / f"llama-server{EXE}"
+        self.exe, self.slow = self.app / f"llama-server{EXE}", 0
         self.url = f"http://127.0.0.1:{settings['basalt_port']}/v1"  # one engine runs at a time, so they share a port
         self.service = Service(self.name, self.app, [self.exe], settings["basalt_port"], settings.path.parent / "logs" / "llamacpp.log")
         self.command()
@@ -960,6 +963,8 @@ class LlamaCpp(Models):
                             self.service.port, "-c", self.context(), "-np", "1", "--cors-origins", "localhost", "--no-ui", "--offline"]
         if name and self.sees(name):
             self.service.cmd += ["--mmproj", self.vision(name)]
+            # Leave llama.cpp's --fit-target alone. A smaller one ran Qwen3.5 9B at 44 tokens/s instead of 30 on an 8 GB card, but on
+            # some starts Windows then moved part of the model out of the card, and it ran at 6.
 
     def read(self):
         return json.loads(self.config.read_text("utf-8")) if self.config.exists() else {}
@@ -1017,6 +1022,17 @@ class LlamaCpp(Models):
         # Mixture-of-experts models stay quick with a part in RAM. Other large ones get slow.
         shares = f["size"] < 6 * GB or re.search(r"-a\d+b|gpt-oss", f["name"], re.I)
         return "good" if total(f) < vram * 0.8 + (ram * 0.6 if shares else 0) else "tight"
+
+    def note_speed(self, tokens, speed):
+        # Windows can move part of a model out of the graphics card, which makes it several times slower until it starts again.
+        if tokens < 20 or not self.current():  # too short to tell
+            return None
+        name, best = self.current(), self.read().get("best", {})
+        usual = best.get(name, 0)
+        if speed > usual * 1.05:
+            self.write(best={**best, name: round(speed, 1)})
+        self.slow = self.slow + 1 if speed < usual * 0.4 else 0
+        return usual if self.slow >= 2 else None
 
     def api_name(self):
         return self.alias() if self.current() else None
