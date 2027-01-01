@@ -8,6 +8,7 @@ import platform
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -17,8 +18,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 import zipfile
+from functools import cache
 from pathlib import Path
 
 import psutil
@@ -194,6 +197,16 @@ def get_json(url, timeout=15, headers=None, body=None):
         return json.loads(r.read())
 
 
+def listening(port):
+    """Whether a program on this PC answers on the port. Windows takes two seconds to refuse a closed one, so this gives up
+    sooner. An open one connects at once, even when its program is busy."""
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.3).close()
+        return True
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------- services
 
 class Service:
@@ -231,6 +244,8 @@ class Service:
         return list(found.values())
 
     def health(self):
+        if not listening(self.port):
+            return None
         try:
             return get_json(f"http://127.0.0.1:{self.port}/health", timeout=2)
         except (OSError, ValueError):
@@ -494,9 +509,49 @@ def hide_private(text):
     return re.sub(r"(?i)\b(bearer\s+|(?:pair|token|password|api[_-]?key|secret)[\"']?\s*[=:]\s*[\"']?)[^\s\"',&}]+", r"\1[hidden]", text)
 
 
+class CardInfo(ctypes.Structure):
+    """DXGI_ADAPTER_DESC1"""
+    _fields_ = [("name", ctypes.c_wchar * 128), ("ids", ctypes.c_uint32 * 4), ("own", ctypes.c_size_t),
+                ("system", ctypes.c_size_t), ("shared", ctypes.c_size_t), ("luid", ctypes.c_byte * 8), ("flags", ctypes.c_uint32)]
+
+
+def windows_cards():
+    """[(name, bytes of its own memory)] as Windows lists the graphics cards, of any brand."""
+    def call(thing, index, kinds, *args):  # a method of a COM object, by its place in the table
+        table = ctypes.cast(ctypes.cast(thing, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        return ctypes.WINFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, *kinds)(table[index])(thing, *args)
+
+    factory, found = ctypes.c_void_p(), []
+    iid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("770aae78-f26f-4dba-a829-253c83d1b387").bytes_le)
+    if ctypes.WinDLL("dxgi").CreateDXGIFactory1(iid, ctypes.byref(factory)):
+        return found
+    while True:
+        card, info = ctypes.c_void_p(), CardInfo()
+        if call(factory, 12, (ctypes.c_uint32, ctypes.c_void_p), len(found), ctypes.byref(card)):  # EnumAdapters1
+            break
+        call(card, 10, (ctypes.c_void_p,), ctypes.byref(info))  # GetDesc1
+        call(card, 2, ())  # Release
+        found.append((info.name, info.own))
+    call(factory, 2, ())
+    return found
+
+
+@cache
+def card_memory():
+    """Bytes of memory on the largest graphics card of any brand. 0 when there is none, or only one built into the processor."""
+    try:
+        if WIN:
+            sizes = [own for _, own in windows_cards()]
+        else:  # AMD's driver says it here
+            sizes = [int(p.read_text()) for p in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total")]
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return max((n for n in sizes if n >= 2 * GB), default=0)
+
+
 def usage():
     m = psutil.virtual_memory()
-    out = {"cpu": psutil.cpu_percent(), "ram_used": m.total - m.available, "ram_total": m.total}
+    out = {"card": card_memory(), "cpu": psutil.cpu_percent(), "ram_used": m.total - m.available, "ram_total": m.total}
     try:
         code, text = run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
                           "--format=csv,noheader,nounits"], timeout=8)
@@ -1005,6 +1060,8 @@ class ExternalService(Service):
 
     def health(self):
         try:
+            if not listening(self.port):
+                raise OSError("nothing is running there")
             self.engine.look()
             return {"status": True}
         except (OSError, ValueError, LookupError, TypeError):

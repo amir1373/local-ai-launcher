@@ -20,7 +20,7 @@ if WIN:
 else:
     import tray_linux as tray
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 TITLE = "Local AI"
 BG, SIDE, CARD, FIELD, LINE = "#0f1115", "#14171d", "#191d25", "#232833", "#272d39"
 TEXT, DIM, FAINT = "#eceef3", "#98a1b3", "#667085"
@@ -98,7 +98,7 @@ class App(ctk.CTk):
             self.iconphoto(True, self.icon)
         self.s = settings or core.Settings()
         self.self_update, self.new_app = core.SelfUpdate(VERSION), None
-        self.events, self.cancel = queue.Queue(), threading.Event()
+        self.events, self.cancel, self.wake = queue.Queue(), threading.Event(), threading.Event()
         self.busy, self.closing, self.stats, self.choice = None, False, {}, tk.IntVar(value=0)
         self.load()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -542,7 +542,8 @@ class App(ctk.CTk):
                 self.events.put(lambda s=services, st=states, u=u: s is self.everything and self.draw(st, u))
             except Exception as e:
                 self.say(f"Could not read usage: {e}")
-            time.sleep(1.5 if self.running() else 3)
+            self.wake.wait(1.5 if self.running() else 3)
+            self.wake.clear()
 
     def pump(self):
         try:
@@ -604,6 +605,7 @@ class App(ctk.CTk):
             except Exception as e:
                 error = e
             self.events.put(lambda: finish(result, error))
+            self.events.put(self.wake.set)  # shows the new state now, not at the next look
         threading.Thread(target=body, daemon=True).start()
 
     # ------------------------------------------------------------ drawing
@@ -888,7 +890,10 @@ class App(ctk.CTk):
 
     def memory(self):
         """Bytes of graphics memory (known for NVIDIA cards) and RAM."""
-        return (self.stats.get("vram_total") or 0) * 1024 ** 2, self.stats.get("ram_total", 0)
+        vram = (self.stats.get("vram_total") or 0) * 1024 ** 2
+        if self.engine.key != "basalt":  # Basalt runs only on NVIDIA
+            vram = max(vram, self.stats.get("card", 0))
+        return vram, self.stats.get("ram_total", 0)
 
     def get_suggested(self, repo, name):
         def job():

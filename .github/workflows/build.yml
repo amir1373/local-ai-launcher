@@ -86,6 +86,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           merge-multiple: true
@@ -94,5 +95,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           files="LocalAI.exe LocalAI-linux-x64.tar.gz LocalAI-linux-arm64.tar.gz"
-          { echo "SHA-256 checksums:"; echo '```'; sha256sum $files; echo '```'; } > notes.md
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > new.md
+          grep -q '[^[:space:]]' new.md  # stops here when this version has no section
+          { echo "## What is new"; cat new.md; echo; echo "SHA-256 checksums:"; echo '```'; sha256sum $files; echo '```'; } > notes.md
           gh release create "$GITHUB_REF_NAME" $files --title "Local AI $GITHUB_REF_NAME" --generate-notes --notes-file notes.md

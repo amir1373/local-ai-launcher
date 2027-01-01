@@ -113,6 +113,14 @@ def test_an_error_does_not_freeze_the_window(window):
     until(w, lambda: ran)
 
 
+def test_memory_of_other_cards(window, monkeypatch):
+    w = window
+    monkeypatch.setattr(w, "stats", {"card": 16 * core.GB, "ram_total": 32 * core.GB})
+    assert w.engine.key == "llamacpp" and w.memory() == (16 * core.GB, 32 * core.GB)
+    monkeypatch.setattr(w, "engine", w.basalt)
+    assert w.memory()[0] == 0
+
+
 def test_settings_page(window, tmp_path, monkeypatch):
     w = window
     w.show("Settings")

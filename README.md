@@ -81,7 +81,7 @@ After that, **Local AI** is in your applications menu.
 - **Allow always** in OpenCode stops it from asking about similar actions. **Allow once** is safer.
 - **Ollama:** the app lists only models that run on your PC. To code with one, set the context length in Ollama's settings to 32K or more. **Stop** frees the model's memory but leaves Ollama running.
 - **Strata:** open it and load a model first. The app expects it on port 8080 without an API key. You can change the port with `strata_port` in `settings.json`.
-- **"Fits your PC" is an estimate** from the file's size and name, your RAM, and your graphics memory if you have an NVIDIA card. AMD and Intel cards are not counted, so a model may run better than it says.
+- **"Fits your PC" is an estimate** from the file's size and name, your RAM, and your graphics card's own memory. Graphics built into the processor do not count, and on Ubuntu neither do Intel cards, so a model may run better than it says there.
 - **Out of memory?** Close other programs, such as your browser, or pick a smaller context size or model.
 - **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you change a setting. You can also create it yourself.
 - **To uninstall,** turn off **Start with Windows**, stop everything and delete the folder. Basalt also keeps a small cache in `.cache/basalt` in your user folder. On Ubuntu, also delete `~/.local/share/applications/local-ai.desktop` and `~/.local/share/icons/local-ai.png`.
@@ -132,7 +132,7 @@ Then run `.\build.ps1` on Windows or `./build.sh` on Ubuntu. To run the tests, u
 
 ## Contributing
 
-Bug reports and pull requests are welcome. For a bug, include your graphics card, your system, the engine and the lines around the error on the **Logs** page. The **Copy** button there hides your user name, emails and keys, but check the text before you post it.
+Bug reports and pull requests are welcome. For a bug, [fill in the form](../../issues/new/choose) and add the lines around the error from the **Logs** page. If it works on an AMD or Intel card, please say so there too. The **Copy** button on the **Logs** page hides your user name, emails and keys, but check the text before you post it.
 
 ## License
 

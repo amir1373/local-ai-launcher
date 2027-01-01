@@ -1,0 +1,51 @@
+name: Something does not work
+description: Report a bug in Local AI
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: At the bottom left of the app.
+      placeholder: 0.6.1
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows 11, Windows 10, Ubuntu 24.04 or newer, Ubuntu 22.04, Ubuntu on ARM64, Something else]
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and RAM
+      placeholder: Radeon RX 9070 16 GB, 32 GB RAM
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options: [Basalt, llama.cpp, Ollama, Strata, I did not get that far]
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The file name or the Hugging Face link, if a model is involved.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: On the Logs page, press Copy and paste the lines around the error. Copy hides your user name, emails and keys, but check the text before you post it.
+      render: text

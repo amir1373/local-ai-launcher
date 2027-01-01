@@ -1,6 +1,8 @@
 import hashlib
 import http.server
 import json
+import socket
+import time
 import sqlite3
 import sys
 import tarfile
@@ -449,6 +451,32 @@ def test_bad_chat_backups(tmp_path):
     zip_file.write_text("not a zip")
     with pytest.raises(core.Problem, match="not a Local AI"):
         b.restore(zip_file, never)
+
+
+def test_listening_gives_up_fast():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        assert core.listening(port)
+    start = time.time()
+    assert not core.listening(port) and time.time() - start < 1
+
+
+def test_card_memory(monkeypatch):
+    def cards(*sizes):
+        core.card_memory.cache_clear()
+        monkeypatch.setattr(core, "WIN", True)
+        monkeypatch.setattr(core, "windows_cards", lambda: [("x", n) for n in sizes])
+        return core.card_memory()
+    try:
+        assert cards() == 0 and cards(512 * 1024 ** 2, 0) == 0  # only what is built into the processor
+        assert cards(512 * 1024 ** 2, 16 * core.GB, 8 * core.GB) == 16 * core.GB
+    finally:
+        core.card_memory.cache_clear()
+
+
+@pytest.mark.skipif(not core.WIN, reason="Windows only")
+def test_windows_lists_its_cards():
+    assert all(name and own >= 0 for name, own in core.windows_cards())
 
 
 def test_hide_private(monkeypatch):
