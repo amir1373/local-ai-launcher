@@ -1,0 +1,12 @@
+.venv/
+build/
+__pycache__/
+.pytest_cache/
+logs/
+settings.json
+settings.json.tmp
+*.exe
+*.basalt
+*.part
+/Basalt/
+/OpenWebUI/
