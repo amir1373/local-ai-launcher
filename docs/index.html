@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local AI: private AI chat on your own PC</title>
+<meta name="description" content="A free Windows app that sets up, starts and updates Basalt and Open WebUI, so you can run an AI chat on your own RTX 50-series PC.">
+<meta property="og:title" content="Local AI">
+<meta property="og:description" content="Run a private AI chat on your own Windows PC. One small app, no terminal.">
+<meta property="og:image" content="https://amir1373.github.io/local-ai-launcher/home.png">
+<link rel="icon" href="logo.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101216);--ink:light-dark(#14171d,#eef1f6);--dim:light-dark(#525a68,#a3acbb);
+--line:light-dark(#d9dde5,#2a303b);--soft:light-dark(#f1f4fa,#171b22);--blue:#2f6bf0;--link:light-dark(#1f57d6,#8ab0ff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Segoe UI",system-ui,sans-serif}
+a{color:var(--link)}a:focus-visible{outline:3px solid #8ab0ff;outline-offset:3px}
+header,section,footer{padding:clamp(36px,5vw,72px) max(5vw,16px)}
+header>*,section>*,footer>*{max-width:1120px;margin-inline:auto}
+header{background:#1d4fd0;color:#fff;padding-bottom:0;overflow:hidden}
+.brand{display:flex;align-items:center;gap:12px;font-weight:600}
+.brand a{margin-left:auto;color:#fff}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.08;margin:clamp(28px,4vw,52px) auto 14px;text-wrap:balance}
+h2{font-size:28px;line-height:1.2;margin:0 auto 20px}h3{font-size:18px;margin:0 0 4px}
+p{margin-block:0 12px}header p{max-width:1120px;font-size:19px}
+.go{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-block:24px 12px}
+.btn{display:inline-block;background:#fff;color:#173fa8;font-weight:600;text-decoration:none;padding:13px 24px;border-radius:10px}
+.btn:hover{background:#e4ecff}
+header .small{font-size:15px;color:#dfe8ff}header .small a{color:#fff}
+img{max-width:100%;height:auto;display:block}
+.shot{border-radius:14px 14px 0 0;margin-top:36px;width:920px;box-shadow:0 -4px 40px #0005}
+.soft{background:var(--soft)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px 48px}
+.cols p,.dim{color:var(--dim)}
+ol{padding-left:22px}li{margin-bottom:10px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:36px 56px;align-items:center}
+.two img{border-radius:12px}
+.row{display:flex;flex-wrap:wrap;gap:6px 24px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:18px 0}
+.row>div{flex:1 1 320px}.row p{margin:0;color:var(--dim)}.row a{font-weight:600}
+code{overflow-wrap:anywhere;font-size:.92em}
+footer{border-top:1px solid var(--line);color:var(--dim);font-size:15px;padding-block:28px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="logo.png" width="36" height="36" alt="">Local AI<a href="https://github.com/amir1373/local-ai-launcher">GitHub</a></div>
+  <h1>Run a private AI chat on your own PC</h1>
+  <p>One small Windows app that installs everything, starts it and keeps it updated. No terminal.</p>
+  <div class="go">
+    <a class="btn" href="https://github.com/amir1373/local-ai-launcher/releases/latest/download/LocalAI.exe">Download for Windows</a>
+    <span>Free and open source</span>
+  </div>
+  <p class="small">Needs an NVIDIA RTX 50-series card. <a href="https://github.com/amir1373/local-ai-launcher/releases/latest">Version notes and checksum</a></p>
+  <img class="shot" src="home.png" width="920" height="640" alt="The Local AI home page, with a Start button and live usage graphs">
+</header>
+
+<section>
+  <h2>What it does</h2>
+  <div class="cols">
+    <div><h3>Sets everything up</h3><p>One button installs the model engine and the chat page in one folder.</p></div>
+    <div><h3>Keeps chats on your PC</h3><p>Both programs listen only on your own computer, so other devices cannot reach them.</p></div>
+    <div><h3>Adds models from a link</h3><p>Paste a Hugging Face page, pick a file, and it downloads, checks and loads it.</p></div>
+    <div><h3>Shows what is going on</h3><p>Live graphs for graphics card, memory, temperature and reply speed, plus logs.</p></div>
+    <div><h3>Warns before memory runs out</h3><p>It names the programs using the most, so you know what to close.</p></div>
+    <div><h3>Updates Basalt safely</h3><p>If a new version fails its checks, the old one comes back.</p></div>
+  </div>
+</section>
+
+<section class="soft">
+  <div class="two">
+    <div>
+      <h2>Get started</h2>
+      <ol>
+        <li>Put <code>LocalAI.exe</code> in its own folder on a drive with plenty of space.</li>
+        <li>Open it and press <b>Set up</b>. This takes a few minutes.</li>
+        <li>On the <b>Models</b> page, paste a model link and press <b>Find files</b>.</li>
+        <li>Press <b>Download and load</b>, then <b>Open chat</b>.</li>
+      </ol>
+      <p class="dim">The app is not code-signed, so Windows may warn you the first time.</p>
+    </div>
+    <img src="models.png" width="920" height="640" alt="The Models page, with files found from a Hugging Face link">
+  </div>
+</section>
+
+<section>
+  <h2>What you need</h2>
+  <div class="cols">
+    <div><h3>Graphics card</h3><p>NVIDIA RTX 50-series with driver 580 or newer. Basalt does not run on older cards.</p></div>
+    <div><h3>Memory</h3><p>32 GB of RAM for the suggested model.</p></div>
+    <div><h3>Disk and Windows</h3><p>About 8 GB, plus around 25 GB for a model. Windows 10 or 11, 64-bit.</p></div>
+  </div>
+</section>
+
+<section class="soft">
+  <h2>All downloads</h2>
+  <p class="dim">You only need Local AI. It gets Basalt and Open WebUI for you from their official sources.</p>
+  <div class="row"><div><h3>Local AI</h3><p>The app on this page.</p></div><a href="https://github.com/amir1373/local-ai-launcher/releases/latest/download/LocalAI.exe">Download LocalAI.exe</a></div>
+  <div class="row"><div><h3>Basalt</h3><p>Runs the model on your graphics card. Made by the Basalt project.</p></div><a href="https://github.com/jesdga95/basalt/releases/latest">Basalt releases</a></div>
+  <div class="row"><div><h3>Open WebUI</h3><p>The chat page in your browser. Made by the Open WebUI project.</p></div><a href="https://github.com/open-webui/open-webui">Open WebUI on GitHub</a></div>
+  <div class="row"><div><h3>A model for 8 GB cards</h3><p>Pick <code>Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt</code>, or paste the page link into the app.</p></div><a href="https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt">Model files</a></div>
+  <div class="row"><div><h3>Source code</h3><p>MIT license. Bug reports and pull requests are welcome.</p></div><a href="https://github.com/amir1373/local-ai-launcher">Local AI on GitHub</a></div>
+</section>
+
+<footer><p>An independent project, not affiliated with Basalt, Open WebUI, NVIDIA or Hugging Face.</p></footer>
+</body>
+</html>

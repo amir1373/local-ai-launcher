@@ -185,7 +185,9 @@ def make_services(s):
                     s["openwebui_port"], logs / "openwebui.log", bat="Start Open WebUI.bat",
                     env={"DATA_DIR": str(web / "data"), "HF_HOME": str(web / "cache"),
                          "OPENAI_API_BASE_URL": f"http://127.0.0.1:{s['basalt_port']}/v1",
-                         "OPENAI_API_KEY": "none", "ENABLE_OLLAMA_API": "false"})
+                         "OPENAI_API_KEY": "none", "ENABLE_OLLAMA_API": "false",
+                         # Only Open WebUI's own page may use it, not other sites open in the browser.
+                         "CORS_ALLOW_ORIGIN": ";".join(f"http://{h}:{s['openwebui_port']}" for h in ("127.0.0.1", "localhost"))})
     return basalt, webui
 
 
@@ -247,6 +249,22 @@ def usage():
     except (OSError, subprocess.SubprocessError, IndexError):
         pass
     return out
+
+
+def low_memory(free, reserve_mib):
+    """"" when there is room, "low" near Basalt's limit, "full" below it, where Basalt refuses requests."""
+    left = free - reserve_mib * 1024 ** 2
+    return "full" if left < 0 else "low" if left < GB else ""
+
+
+def biggest_programs(skip=("basalt", "system", "registry", "memcompression", "memory compression", "svchost"), count=3):
+    """[(name, bytes)] of the programs using the most RAM, each with all its processes added up."""
+    total = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        name = (p.info["name"] or "").removesuffix(".exe")
+        if p.info["memory_info"] and name and name.lower() not in skip:
+            total[name] = total.get(name, 0) + p.info["memory_info"].rss
+    return sorted(total.items(), key=lambda x: -x[1])[:count]
 
 
 # ---------------------------------------------------------------- downloads
@@ -421,12 +439,27 @@ class Models:
         if old:
             self.s["model_entries"][Path(old["model"]).name] = old
         cfg["models"] = [self.entry_for(name, old)]
+        self.apply(cfg, before)
+        self.s.save()
+
+    def setting(self, key, default):
+        try:
+            return self.read()["models"][0].get(key, default)
+        except (OSError, ValueError, LookupError):
+            return default
+
+    def set_context(self, tokens):
+        """Sets how much text the current model can hold. It counts from Basalt's next start."""
+        before, cfg = self.config.read_bytes(), self.read()
+        cfg["models"][0]["max-context"] = tokens
+        self.apply(cfg, before)
+
+    def apply(self, cfg, before):
         write_json(self.config, cfg)
         code, text = run([self.app / "bin" / "basalt.exe", "config", "check", self.config], cwd=self.app, timeout=60)
         if code:
             self.config.write_bytes(before)
             raise Problem(f"Basalt refused the settings for this model:\n{text[-600:]}")
-        self.s.save()
 
 
 # ---------------------------------------------------------------- Basalt updates and first setup

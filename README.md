@@ -1,8 +1,9 @@
 <p align="center"><img src="assets/logo.png" width="96" alt=""></p>
 <h1 align="center">Local AI</h1>
 <p align="center">Run a private AI chat on your own Windows PC. One small app, no terminal.</p>
+<p align="center"><a href="https://amir1373.github.io/local-ai-launcher/">Download page</a></p>
 
-![The Local AI home page, with a Start button and live usage graphs](assets/home.png)
+![The Local AI home page, with a Start button and live usage graphs](docs/home.png)
 
 Local AI sets up and runs two open source programs for you:
 
@@ -15,10 +16,12 @@ Local AI sets up and runs two open source programs for you:
 - **Starts and stops** both programs, with no console windows.
 - **Shows live usage:** graphics card, memory, temperature, processor and reply speed.
 - **Adds models from a link.** Paste a Hugging Face page, pick a file, and it downloads, checks and loads it. Interrupted downloads continue where they stopped.
+- **Sets the context size**, which is how much of a chat the model can hold.
+- **Warns you when memory runs low**, and names the programs using the most.
 - **Updates Basalt** from its official releases. If the new version fails its checks, the old one comes back.
 - **Shows the logs** of both programs, with warnings and errors in color.
 
-Your chats stay on your PC. Both programs listen only on `127.0.0.1`, so other devices cannot reach them.
+Your chats stay on your PC. Both programs listen only on `127.0.0.1`, so other devices cannot reach them. Open WebUI accepts requests only from its own page, not from other websites open in your browser.
 
 ## What you need
 
@@ -36,13 +39,13 @@ Your chats stay on your PC. Both programs listen only on `127.0.0.1`, so other d
 
 The `.exe` is not code-signed, so Windows may warn you the first time. You can also [build it yourself](#build-it-yourself).
 
-![The Models page, with files found from a Hugging Face link](assets/models.png)
+![The Models page, with files found from a Hugging Face link](docs/models.png)
 
 ## Good to know
 
 - **Only `.basalt` files work.** Basalt cannot run GGUF or safetensors files.
 - **Names show the card size.** `8GB` in a file name means it is made for an 8 GB card. The app warns you when a file looks too big.
-- **Out of memory?** Close other programs, such as your browser. The model needs a lot of RAM.
+- **Out of memory?** Close other programs, such as your browser, or pick a smaller context size. The model needs a lot of RAM.
 - **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you load a model. You can also create it yourself.
 - **To uninstall,** stop everything and delete the folder. Basalt also keeps a small cache in `%USERPROFILE%\.cache\basalt`.
 
@@ -78,6 +81,7 @@ To run the tests: `.venv\Scripts\python -m pytest`
 | `core.py` | Services, downloads, models, setup and updates |
 | `test_core.py` | Tests |
 | `make_logo.py` | Draws the logo and icon |
+| `docs/` | The download page and its pictures |
 
 ## Contributing
 

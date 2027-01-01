@@ -17,12 +17,13 @@ from PIL import Image
 import core
 from core import GB, Cancelled, Problem
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 TITLE = "Local AI"
 BG, SIDE, CARD, FIELD, LINE = "#0f1115", "#14171d", "#191d25", "#232833", "#272d39"
 TEXT, DIM, FAINT = "#eceef3", "#98a1b3", "#667085"
 BLUE, BLUE_HOVER, GREEN, AMBER, RED = "#3b76f6", "#2f63d8", "#35c98a", "#f0b429", "#ff6f6f"
 MAX_LINES = 3000
+CONTEXTS = {f"{n}K": n * 1024 for n in (16, 32, 64, 128, 256)}
 STATE_TEXT = {"ready": "Running", "starting": "Starting", "off": "Off"}
 STATE_COLOR = {"ready": GREEN, "starting": AMBER, "off": FAINT}
 
@@ -170,7 +171,10 @@ class App(ctk.CTk):
         self.b_chat.pack(side="right", padx=(0, 18))
         self.b_main = button(hero, "Start", self.main_action, True, width=100)
         self.b_main.pack(side="right", padx=8)
-        grid = ctk.CTkFrame(page, fg_color="transparent")
+        self.warning = ctk.CTkFrame(page, fg_color="#2b2415", corner_radius=12, border_width=1, border_color="#5a4716")
+        self.warning_text = label(self.warning, "", 12, AMBER, anchor="w", justify="left", wraplength=620)
+        self.warning_text.pack(anchor="w", padx=18, pady=12)
+        self.grid_box = grid = ctk.CTkFrame(page, fg_color="transparent")
         grid.pack(fill="both", expand=True)
         self.meters = {}
         for i, name in enumerate(("Graphics card", "Graphics memory", "Graphics temperature", "Processor", "System memory",
@@ -186,13 +190,20 @@ class App(ctk.CTk):
         label(top, "Model in use", 13, weight="bold").pack(anchor="w", padx=18, pady=(14, 8))
         row = ctk.CTkFrame(top, fg_color="transparent")
         row.pack(fill="x", padx=18, pady=(0, 16))
-        self.pick = ctk.CTkOptionMenu(row, values=["No models yet"], height=34, corner_radius=8, fg_color=FIELD,
-                                      button_color=FIELD, button_hover_color=LINE, dropdown_fg_color=FIELD,
-                                      dropdown_hover_color=LINE, text_color=TEXT, font=font(12), dropdown_font=font(12),
-                                      dynamic_resizing=False, anchor="w")
+        self.pick = self.menu(row, ["No models yet"])
         self.pick.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self.b_load = button(row, "Load", self.load_model, True)
         self.b_load.pack(side="left")
+        row = ctk.CTkFrame(top, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=(0, 16))
+        text = ctk.CTkFrame(row, fg_color="transparent")
+        text.pack(side="left")
+        label(text, "Context size").pack(anchor="w")
+        label(text, "How much of a chat the model can hold. Larger uses more memory.", 12, DIM).pack(anchor="w", pady=(2, 0))
+        self.b_context = button(row, "Apply", self.set_context)
+        self.b_context.pack(side="right")
+        self.context = self.menu(row, list(CONTEXTS), width=100)
+        self.context.pack(side="right", padx=(0, 10))
         add = card(page)
         add.pack(fill="both", expand=True)
         label(add, "Add a model from a link", 13, weight="bold").pack(anchor="w", padx=18, pady=(14, 2))
@@ -214,6 +225,11 @@ class App(ctk.CTk):
                                            scrollbar_button_hover_color=FAINT)
         self.list.pack(fill="both", expand=True, padx=(12, 8), pady=(8, 0))
         self.refresh_models()
+
+    def menu(self, parent, values, **kw):
+        return ctk.CTkOptionMenu(parent, values=values, height=34, corner_radius=8, fg_color=FIELD, button_color=FIELD,
+                                 button_hover_color=LINE, dropdown_fg_color=FIELD, dropdown_hover_color=LINE, text_color=TEXT,
+                                 font=font(12), dropdown_font=font(12), dynamic_resizing=False, anchor="w", **kw)
 
     def log_box(self, parent, family="Consolas"):
         box = ctk.CTkTextbox(parent, fg_color=CARD, text_color="#cfd5e1", corner_radius=12, border_width=1, border_color=LINE,
@@ -273,7 +289,14 @@ class App(ctk.CTk):
         while not self.closing:
             try:
                 states = {s.name: s.state() for s in self.services}
-                self.events.put(lambda st=states, u=core.usage(): self.draw(st, u))
+                u = core.usage()
+                u["low"] = ""
+                if states[self.basalt.name][0] == "ready":
+                    u["reserve"] = self.models.setting("ram-reserve-mib", 2048)
+                    u["low"] = core.low_memory(u["ram_total"] - u["ram_used"], u["reserve"])
+                    if u["low"]:
+                        u["top"] = core.biggest_programs()
+                self.events.put(lambda st=states, u=u: self.draw(st, u))
             except Exception as e:
                 self.say(f"Could not read usage: {e}")
             time.sleep(1.5 if any(s[0] != "off" for s in self.states.values()) else 3)
@@ -359,7 +382,21 @@ class App(ctk.CTk):
             watts = f"  {u['watts']:.0f} W" if u.get("watts") else ""
             m["Graphics temperature"].set(f"{u['temp'] or 0:.0f} \u00b0C{watts}", (u["temp"] or 0) / 100, 0.85)
         m["Last reply speed"].set(f"{self.speed:.0f} tokens/s" if self.speed else "--", (self.speed or 0) / 120, 1.1)
+        self.warn_memory(u)
         self.buttons()
+
+    def warn_memory(self, u):
+        if not u["low"]:
+            self.warning.pack_forget()
+            return
+        free, limit = (u["ram_total"] - u["ram_used"]) / GB, u["reserve"] / 1024
+        top = ", ".join(f"{name} {size / GB:.1f} GB" for name, size in u["top"])
+        start = f"Out of memory: {free:.1f} GB free. Basalt refuses messages" if u["low"] == "full" else \
+            f"Memory is low: {free:.1f} GB free. Basalt refuses messages"
+        self.warning_text.configure(text=f"{start} below {limit:.0f} GB. Close something you don't need. Using the most: {top}.",
+                                    text_color=RED if u["low"] == "full" else AMBER)
+        if not self.warning.winfo_manager():
+            self.warning.pack(fill="x", pady=(0, 14), before=self.grid_box)
 
     def mode(self):
         """What the main button does now: setup, model, start or stop."""
@@ -394,6 +431,7 @@ class App(ctk.CTk):
         on(self.b_chat, self.states.get(self.webui.name, ("off",))[0] == "ready")
         for b in (self.b_load, self.b_find, self.b_check):
             on(b, not self.busy and mode != "setup")
+        on(self.b_context, not self.busy and self.models.current())
         on(self.b_get, not self.busy and self.found)
         on(self.b_update, not self.busy and self.release)
 
@@ -461,6 +499,20 @@ class App(ctk.CTk):
         names, now = [p.name for p in self.models.files()], self.models.current()
         self.pick.configure(values=names or ["No models yet"])
         self.pick.set(now if now in names else names[0] if names else "No models yet")
+        self.context.set(f"{self.models.setting('max-context', 32768) // 1024}K")
+
+    def set_context(self):
+        tokens = int(self.context.get().removesuffix("K")) * 1024
+
+        def job():
+            self.models.set_context(tokens)
+            if self.basalt.state()[0] == "off":
+                return f"Context size is {tokens // 1024}K from the next start."
+            self.say("Restarting Basalt with the new context size...")
+            self.basalt.stop()
+            core.start_all([self.basalt], self.cancel, self.say)
+            return f"Context size is now {tokens // 1024}K."
+        self.work("Context size", job, lambda text: (self.refresh_models(), self.status.configure(text=text)), True)
 
     def load_model(self, name=None):
         name = name or self.pick.get()

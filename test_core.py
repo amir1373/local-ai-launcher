@@ -138,6 +138,28 @@ def test_select_keeps_settings_and_restores_on_refusal(tmp_path, monkeypatch):
     assert m.current() == "Qwen4-A-STQ-2.basalt"
 
 
+def test_context_size_is_kept_only_when_basalt_accepts_it(tmp_path, monkeypatch):
+    m = core.Models(settings(tmp_path))
+    m.dir.mkdir(parents=True)
+    core.write_json(m.config, {"version": 2, "models": [{"model": "models/a.basalt", "alias": "a", "max-context": 32768}]})
+    monkeypatch.setattr(core, "run", lambda *a, **k: (0, ""))
+    m.set_context(65536)
+    assert m.read()["models"][0] == {"model": "models/a.basalt", "alias": "a", "max-context": 65536}
+    monkeypatch.setattr(core, "run", lambda *a, **k: (1, "too large"))
+    with pytest.raises(core.Problem, match="too large"):
+        m.set_context(262144)
+    assert m.setting("max-context", 0) == 65536
+
+
+def test_low_memory():
+    assert [core.low_memory(int(gb * core.GB), 2048) for gb in (4, 2.5, 1.9)] == ["", "low", "full"]
+
+
+def test_open_webui_only_accepts_its_own_page(tmp_path):
+    _, web = core.make_services(settings(tmp_path))
+    assert web.env["CORS_ALLOW_ORIGIN"] == "http://127.0.0.1:3000;http://localhost:3000"
+
+
 class FakeService:
     stopped = False
 
