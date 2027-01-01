@@ -90,3 +90,30 @@ def test_suggestions_and_search_results(window, monkeypatch):
     w.get_buttons[3][0].invoke()
     until(w, lambda: not w.busy)
     assert asked[0]["name"] == name
+
+
+def test_settings_page(window, tmp_path, monkeypatch):
+    w = window
+    w.show("Settings")
+    until(w, lambda: not w.busy)
+    w.buttons()
+    assert w.b_backup.cget("state") == "normal" and w.b_restore.cget("state") == "normal"
+    if app.WIN:
+        assert not w.startup.get() and w.startup.cget("state") == "disabled"  # from source
+    seen = []
+    monkeypatch.setattr(w.backup, "save", lambda dest, *a: seen.append(dest))
+    monkeypatch.setattr(app.filedialog, "asksaveasfilename", lambda **k: str(tmp_path / "x.zip"))
+    w.back_up_chats()
+    until(w, lambda: not w.busy)
+    assert seen == [str(tmp_path / "x.zip")] and w.status.cget("text") == "Saved x.zip."
+
+
+def test_picture_file_comes_with_the_model(window, monkeypatch):
+    w, got = window, []
+    part = {"name": "eyes.gguf", "url": "u1", "size": 1, "sha256": "x"}
+    model = {"name": "see.gguf", "url": "u2", "size": 1, "sha256": "x"}
+    monkeypatch.setattr(core, "download", lambda url, dest, *a: (got.append(dest.name), dest.write_bytes(b"x")))
+    monkeypatch.setattr(w, "load_model", lambda name=None: got.append("load " + name))
+    w.get_model({**model, "parts": [model], "vision": part})
+    until(w, lambda: not w.busy and len(got) == 3)
+    assert got == ["see.gguf.mmproj", "see.gguf", "load see.gguf"] and w.engine.sees("see.gguf")

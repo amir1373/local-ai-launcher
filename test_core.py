@@ -338,6 +338,119 @@ def test_helper_files_are_not_models():
     assert not hit("Qwen3.6-35B-A3B-MTP-Q4_K_M.gguf") and not hit("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf")
 
 
+def test_picture_files(tmp_path, monkeypatch):
+    def tree(*names):
+        monkeypatch.setattr(core, "get_json", lambda *a, **k: [
+            {"path": n, "size": 10 + i, "lfs": {"oid": "x"}} for i, n in enumerate(names)])
+    tree("mmproj-BF16.gguf", "mmproj-F16.gguf", "mmproj-F32.gguf", "a-Q4_K_M.gguf")
+    f, = core.list_hf_files("a/b", ".gguf")
+    assert f["vision"]["name"] == "mmproj-F16.gguf" and f["size"] == 13 and core.total(f) == 24
+    tree("a-Q4_K_M.gguf")
+    assert core.list_hf_files("a/b", ".gguf")[0]["vision"] is None
+
+    s = core.Settings(tmp_path / "settings.json")
+    s.data["llamacpp"] = str(tmp_path / "l")
+    e = core.LlamaCpp(s)
+    e.dir.mkdir(parents=True)
+    for n in ("a.gguf", "b.gguf", "a.gguf.mmproj"):
+        (e.dir / n).write_bytes(b"12345")
+    assert e.names() == ["a.gguf", "b.gguf"] and e.sees("a.gguf") and not e.sees("b.gguf") and e.size("a.gguf") == 10
+    e.select("a.gguf")
+    assert e.service.cmd[-2:] == ["--mmproj", e.dir / "a.gguf.mmproj"]
+    e.select("b.gguf")
+    assert "--mmproj" not in e.service.cmd
+    e.delete("a.gguf")
+    assert [p.name for p in e.dir.iterdir()] == ["b.gguf"]
+
+
+@pytest.mark.skipif(not core.WIN, reason="Windows only")
+def test_start_with_windows():
+    name = "Local AI test"
+    try:
+        assert not core.starts_with_windows(name)
+        core.start_with_windows(True, r"C:\My Apps\LocalAI.exe", name)
+        assert core.starts_with_windows(name)
+        assert core.read_user_registry(core.RUN_KEY, name) == r'"C:\My Apps\LocalAI.exe" --tray'
+    finally:
+        core.start_with_windows(False, "", name)
+    assert not core.starts_with_windows(name) and core.read_user_registry(core.RUN_KEY, name) is None
+
+
+def chats(tmp_path, name, *titles):
+    """A stand-in for Open WebUI's folder, with its database still open as it is after a crash."""
+    web = core.Service("Open WebUI", tmp_path / name, [], 1, tmp_path / "x.log")
+    lib = web.root / "venv" / "Lib" / "site-packages" / "open_webui-0.14.3.dist-info"
+    lib.mkdir(parents=True)
+    (web.root / "data" / "uploads").mkdir(parents=True)
+    (web.root / "data" / "uploads" / "file.txt").write_text(name)
+    con = sqlite3.connect(web.root / "data" / "webui.db")
+    con.execute("pragma journal_mode=wal")
+    con.execute('create table "user"(id)'), con.execute("create table chat(title)")
+    con.executemany("insert into chat values(?)", [(t,) for t in titles])
+    con.commit()
+    con.close()
+    return core.ChatBackup(web)
+
+
+def titles(b):
+    con = sqlite3.connect(b.data / "webui.db")
+    try:
+        return [t for t, in con.execute("select title from chat")]
+    finally:
+        con.close()
+
+
+def test_chat_backup(tmp_path, monkeypatch):
+    never, zip_file = threading.Event(), tmp_path / "chats.zip"
+    a, b = chats(tmp_path, "a", "one", "two"), chats(tmp_path, "b", "other")
+    (a.data / "cache").mkdir()
+    (a.data / "cache" / "big").write_text("x")
+    a.save(zip_file, never)
+    assert sorted(zipfile.ZipFile(zip_file).namelist()) == [core.ChatBackup.MARK, "uploads/file.txt", "webui.db"]
+    before = b.restore(zip_file, never)
+    assert titles(b) == ["one", "two"] and (b.data / "uploads" / "file.txt").read_text() == "a"
+    assert (before / "uploads" / "file.txt").read_text() == "b" and not (b.data / "restore.tmp").exists()
+    assert not list(tmp_path.glob("*.part")) and not (a.data / "webui.backup.tmp").exists()
+
+    # A failure while the files are swapped puts everything back.
+    c, real = chats(tmp_path, "c", "mine"), core.os.replace
+    for bad in ("uploads", "webui.db"):
+        for stage in ("out", "in"):
+            def replace(src, dst):
+                leaving = "before-restore" in str(dst)
+                if core.Path(src).name == bad and (leaving if stage == "out" else "restore.tmp" in str(src)):
+                    raise OSError("disk trouble")
+                real(src, dst)
+            monkeypatch.setattr(core.os, "replace", replace)
+            with pytest.raises(core.Problem, match="disk trouble"):
+                c.restore(zip_file, never)
+            monkeypatch.setattr(core.os, "replace", real)
+            assert titles(c) == ["mine"] and (c.data / "uploads" / "file.txt").read_text() == "c", (bad, stage)
+
+
+def test_bad_chat_backups(tmp_path):
+    never, zip_file = threading.Event(), tmp_path / "x.zip"
+    b = chats(tmp_path, "b", "mine")
+    mark = json.dumps({"format": 1, "open_webui": [0, 14, 3]})
+    newer = json.dumps({"format": 1, "open_webui": [9, 0, 0]})
+    good = (b.data / "webui.db").read_bytes()
+    for files, message in (({"a.txt": "x"}, "not a Local AI"), ({core.ChatBackup.MARK: newer, "webui.db": good}, "newer version"),
+                           ({core.ChatBackup.MARK: mark, "webui.db": b"junk" * 999}, "damaged"),
+                           ({core.ChatBackup.MARK: mark}, "damaged"),
+                           ({core.ChatBackup.MARK: mark, "webui.db": good, "../evil.txt": "x"}, "do not belong"),
+                           ({core.ChatBackup.MARK: mark, "webui.db": good, "uploads/../../evil.txt": "x"}, "do not belong"),
+                           ({core.ChatBackup.MARK: mark, "webui.db": good, "cache/x": "x"}, "do not belong")):
+        with zipfile.ZipFile(zip_file, "w") as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        with pytest.raises(core.Problem, match=message):
+            b.restore(zip_file, never)
+        assert titles(b) == ["mine"] and not (tmp_path / "evil.txt").exists() and not (b.data / "restore.tmp").exists()
+    zip_file.write_text("not a zip")
+    with pytest.raises(core.Problem, match="not a Local AI"):
+        b.restore(zip_file, never)
+
+
 def test_hide_private(monkeypatch):
     monkeypatch.setattr(core.Path, "home", lambda: core.Path("/home/janedoe"))
     monkeypatch.setattr(core.platform, "node", lambda: "JANES-PC")

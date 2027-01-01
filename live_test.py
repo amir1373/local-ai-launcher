@@ -41,8 +41,8 @@ def main():
                   opencode_port=14096)
     for key, items in core.SUGGESTED.items():
         for title, _, repo, files in items:
-            there = {f["name"]: f["size"] for f in core.list_hf_files(repo, core.make_engines(s)[key].ext)}
-            assert all(there.get(name) == size for name, size in files), f"{title} changed on Hugging Face"
+            there = {f["name"]: (f["size"], core.total(f) - f["size"]) for f in core.list_hf_files(repo, core.make_engines(s)[key].ext)}
+            assert all(there.get(name) == (size, extra) for name, size, extra in files), f"{title} changed on Hugging Face"
     engine, never, start = core.LlamaCpp(s), threading.Event(), time.time()
     say = lambda text: print(f"{time.time() - start:5.0f}s  {text}", flush=True)
     _, webui = core.make_services(s, engine)

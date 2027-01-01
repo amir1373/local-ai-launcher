@@ -97,7 +97,11 @@ class Tray:
         self.hwnd = user32.CreateWindowExW(0, WINDOW_CLASS, self.tip, 0, 0, 0, 0, 0, None, None, instance, None)
         self.data = ICONDATA(size=ctypes.sizeof(ICONDATA), hwnd=self.hwnd, id=1, flags=1 | 2 | 4, message=WM_TRAY,
                              icon=user32.LoadImageW(None, self.icon, 1, 0, 0, 0x10 | 0x40), tip=self.tip)
-        self.shown = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self.data)))
+        for _ in range(8):  # right after sign-in, the taskbar can take a moment
+            self.shown = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self.data)))
+            if self.shown:
+                break
+            time.sleep(0.5)
         self.ready.set()
         msg = w.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:

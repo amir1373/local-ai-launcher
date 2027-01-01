@@ -128,6 +128,41 @@ def open_page(url):
                          stderr=subprocess.DEVNULL, **DETACHED)
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_STATE = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"  # what Task Manager turned off
+
+
+def read_user_registry(path, name):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+
+
+def starts_with_windows(name="Local AI"):
+    state = read_user_registry(RUN_STATE, name)
+    return read_user_registry(RUN_KEY, name) is not None and not (state and state[0] % 2)
+
+
+def start_with_windows(on, exe, name="Local AI"):
+    """Lists the app among the programs that Windows opens at sign-in, or takes it out. It opens beside the clock."""
+    import winreg
+    try:
+        for path in (RUN_KEY, RUN_STATE):
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+                if on and path == RUN_KEY:
+                    winreg.SetValueEx(k, name, 0, winreg.REG_SZ, f'"{exe}" --tray')
+                else:
+                    try:
+                        winreg.DeleteValue(k, name)
+                    except FileNotFoundError:
+                        pass
+    except OSError as e:
+        raise Problem(f"Windows did not accept the change: {e.strerror}.")
+
+
 def add_menu_entry(exe, logo):
     """Linux: lists the app in the applications menu, since file managers there do not start programs."""
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
@@ -291,6 +326,117 @@ def make_services(s, engine=None):
                          "CORS_ALLOW_ORIGIN": ";".join(f"http://{h}:{s['openwebui_port']}" for h in ("127.0.0.1", "localhost"))})
     webui.known = {e.url for e in engines.values()} | {e.url.replace("127.0.0.1", "localhost") for e in engines.values()}
     return engine.service, webui
+
+
+class ChatBackup:
+    """Saves Open WebUI's chats, logins, settings and uploaded files to one zip file, and puts them back.
+
+    Open WebUI must be off for both, so that nothing changes halfway."""
+    MARK, KEEP = "local-ai-backup.json", ("webui.db", "uploads", "vector_db")
+
+    def __init__(self, webui):
+        self.webui, self.data = webui, webui.root / "data"
+
+    def version(self):
+        """The Open WebUI version that is installed, as (1, 2, 3)."""
+        name = "site-packages/open_webui-*.dist-info"
+        found = next((p for lib in ("Lib", "lib/python*") for p in (self.webui.root / "venv").glob(f"{lib}/{name}")), None)
+        return version_key(found.name.split("-")[1]) if found else ()
+
+    def check(self, db):
+        try:
+            con = sqlite3.connect(db)
+            try:
+                ok = con.execute("pragma quick_check").fetchone()[0] == "ok"
+                con.execute('select count(*) from "user"'), con.execute("select count(*) from chat")
+            finally:
+                con.close()
+        except sqlite3.Error:
+            ok = False
+        if not ok:
+            raise Problem("The chat database in it is damaged or not from Open WebUI.")
+
+    def save(self, dest, cancel, progress=lambda *a: None):
+        dest, db = Path(dest), self.data / "webui.db"
+        if not db.exists():
+            raise Problem("There are no chats to back up yet.")
+        tmp, copy = Path(f"{dest}.part"), self.data / "webui.backup.tmp"
+        try:
+            old, new = sqlite3.connect(db, timeout=10), sqlite3.connect(copy)
+            try:
+                old.backup(new)  # includes what is still in the database's own journal
+            finally:
+                old.close()
+                new.close()
+            self.check(copy)
+            files = [(copy, "webui.db")] + [(p, p.relative_to(self.data).as_posix()) for folder in self.KEEP[1:]
+                                            for p in sorted((self.data / folder).rglob("*")) if p.is_file()]
+            size, done = sum(p.stat().st_size for p, _ in files), 0
+            if shutil.disk_usage(dest.parent).free < size + GB // 10:
+                raise Problem(f"Not enough free space on {dest.anchor}.")
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(self.MARK, json.dumps({"format": 1, "open_webui": self.version()}))
+                for p, name in files:
+                    if cancel.is_set():
+                        raise Cancelled
+                    z.write(p, name)
+                    done += p.stat().st_size
+                    progress("Backing up", done, size)
+            os.replace(tmp, dest)
+        except (OSError, sqlite3.Error) as e:
+            raise Problem(f"Could not save the backup: {e}")
+        finally:
+            for p in (tmp, copy):
+                p.unlink(missing_ok=True)
+
+    def restore(self, source, cancel):
+        """Puts a backup in place. Returns the folder that now holds what was there before, or None."""
+        new = self.data / "restore.tmp"
+        shutil.rmtree(new, ignore_errors=True)
+        try:
+            try:
+                with zipfile.ZipFile(source) as z:
+                    mark = json.loads(z.read(self.MARK))
+                    if mark["format"] != 1 or tuple(mark["open_webui"]) > self.version():
+                        raise Problem("This backup is from a newer version. Update Local AI, then try again.")
+                    items = [i for i in z.infolist() if i.filename != self.MARK]
+                    for i in items:
+                        parts = i.filename.split("/")
+                        if parts[0] not in self.KEEP or ".." in parts or re.search(r'[\\:]', i.filename):
+                            raise Problem("This backup has files in it that do not belong there.")
+                    new.mkdir(parents=True)
+                    if shutil.disk_usage(new).free < sum(i.file_size for i in items) + GB // 10:
+                        raise Problem(f"Not enough free space on {new.anchor}.")
+                    for i in items:
+                        if cancel.is_set():
+                            raise Cancelled
+                        z.extract(i, new)
+            except (KeyError, TypeError, ValueError, zipfile.BadZipFile):
+                raise Problem("This is not a Local AI chat backup, or it is damaged.")
+            self.check(new / "webui.db")
+            before, moved = self.data / time.strftime("before-restore-%Y%m%d-%H%M%S"), []
+            placed = []
+            try:
+                for name in (*self.KEEP, "webui.db-wal", "webui.db-shm"):
+                    if (self.data / name).exists():
+                        before.mkdir(exist_ok=True)
+                        os.replace(self.data / name, before / name)
+                        moved.append(name)
+                for name in self.KEEP:
+                    if (new / name).exists():
+                        os.replace(new / name, self.data / name)
+                        placed.append(name)
+            except OSError:  # back to how it was
+                for name in placed:
+                    os.replace(self.data / name, new / name)
+                for name in moved:
+                    os.replace(before / name, self.data / name)
+                raise
+            return before if moved else None
+        except OSError as e:
+            raise Problem(f"Could not restore the backup: {e}")
+        finally:
+            shutil.rmtree(new, ignore_errors=True)
 
 
 def start_all(services, cancel, say=lambda text: None):
@@ -466,23 +612,24 @@ def parse_hf_link(link, ext=".basalt"):
     return repo, rev, file
 
 
-# Models the app offers by itself, the most capable first: (title, what it is for, Hugging Face repo, [(file, bytes)]).
+# Models the app offers by itself, the most capable first:
+# (title, what it is for, Hugging Face repo, [(file, bytes, bytes of the extra file that reads pictures)]).
 # Each was run with the engine version above it, and live_test.py checks that the files are still there.
 SUGGESTED = {
     "basalt": [
         ("Qwen4 35B", "Chat and code. Keeps part of the model in RAM.", "florian862-art/Qwen4-35B-A3B-STQ-Basalt", [
-            ("Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt", 24484660676), ("Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt", 26497926593),
-            ("Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt", 27504559555), ("Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt", 28511192485),
-            ("Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt", 32537724296)]),
+            ("Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt", 24484660676, 0), ("Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt", 26497926593, 0),
+            ("Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt", 27504559555, 0), ("Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt", 28511192485, 0),
+            ("Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt", 32537724296, 0)]),
     ],
     "llamacpp": [
-        ("Gemma 4 26B", "Chat and general questions.", "unsloth/gemma-4-26B-A4B-it-GGUF", [
-            ("gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728)]),
+        ("Gemma 4 26B", "Chat and general questions. Reads pictures.", "unsloth/gemma-4-26B-A4B-it-GGUF", [
+            ("gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 1193058784)]),
         ("Qwen3 Coder 30B", "Made for code.", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", [
-            ("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18556689568)]),
-        ("Qwen3.5 9B", "A good middle size.", "unsloth/Qwen3.5-9B-GGUF", [("Qwen3.5-9B-Q4_K_M.gguf", 5680522464)]),
-        ("Qwen3.5 4B", "Small and quick, for PCs with less memory.", "unsloth/Qwen3.5-4B-GGUF", [
-            ("Qwen3.5-4B-Q4_K_M.gguf", 2740937888)]),
+            ("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18556689568, 0)]),
+        ("Qwen3.5 9B", "A good middle size. Reads pictures.", "unsloth/Qwen3.5-9B-GGUF", [("Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 918166080)]),
+        ("Qwen3.5 4B", "Small and quick. Reads pictures.", "unsloth/Qwen3.5-4B-GGUF", [
+            ("Qwen3.5-4B-Q4_K_M.gguf", 2740937888, 672423616)]),
     ],
 }
 PART = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.I)
@@ -492,7 +639,9 @@ HELPER = re.compile(r"mmproj|(^|/)(mtp|dflash|dspark)[-/]", re.I)  # picture rea
 
 
 def list_hf_files(link, ext=".basalt"):
-    """[{name, size, parts}] smallest first. A model split over several files is one item, named after its first file."""
+    """[{name, size, parts, vision}] smallest first. A model split over several files is one item, named after its first file.
+
+    vision is the extra file that lets llama.cpp read pictures with the model, or None."""
     repo, rev, wanted = parse_hf_link(link, ext)
     q = urllib.parse.quote
     try:
@@ -501,17 +650,25 @@ def list_hf_files(link, ext=".basalt"):
         raise Problem("Hugging Face has no such public model." if e.code in (401, 403, 404) else f"Hugging Face error {e.code}.")
     except (OSError, ValueError) as e:
         raise Problem(f"Could not reach Hugging Face: {e}")
-    files = [{"name": Path(f["path"]).name, "size": f["size"], "sha256": f["lfs"]["oid"],
-              "url": f"https://huggingface.co/{repo}/resolve/{q(rev, safe='')}/{q(f['path'])}"}
-             for f in tree if f["path"].lower().endswith(ext) and f.get("lfs") and not HELPER.search(f["path"])
+    item = lambda f: {"name": Path(f["path"]).name, "size": f["size"], "sha256": f["lfs"]["oid"],
+                      "url": f"https://huggingface.co/{repo}/resolve/{q(rev, safe='')}/{q(f['path'])}"}
+    eyes = [item(f) for f in tree if ext == ".gguf" and re.match(r"mmproj.*\.gguf$", f["path"], re.I) and f.get("lfs")]
+    # F16 runs on every card. BF16 and smaller kinds do not.
+    vision = min(eyes, key=lambda f: (not re.search(r"(?<!b)f16", f["name"], re.I), f["size"]), default=None)
+    files = [item(f) for f in tree if f["path"].lower().endswith(ext) and f.get("lfs") and not HELPER.search(f["path"])
              and (wanted is None or PART.sub("", f["path"]) == PART.sub("", wanted))]
     models = {}
     for f in sorted(files, key=lambda f: f["name"]):
         models.setdefault(PART.sub("", f["name"]), []).append(f)
     if not models:
         raise Problem(f"No {ext} files there. This engine cannot run other formats.")
-    return sorted(({"name": p[0]["name"], "size": sum(f["size"] for f in p), "parts": p} for p in models.values()),
+    return sorted(({"name": p[0]["name"], "size": sum(f["size"] for f in p), "parts": p, "vision": vision} for p in models.values()),
                   key=lambda f: f["size"])
+
+
+def total(f):
+    """Bytes to download for a model, with the file that reads pictures."""
+    return f["size"] + ((f.get("vision") or {}).get("size") or 0)
 
 
 def best_file(files, vram_gb):
@@ -586,11 +743,15 @@ class Models:
             return "big"
         return "good" if f["size"] <= max(vram * 0.9, vram + ram * 0.8) else "tight"
 
+    def sees(self, name):
+        """Whether the file that reads pictures is here. Engines that need none say yes."""
+        return True
+
     def suggestions(self, vram, ram):
         """[(title, about, repo, file, fit)] for this PC, without the ones that are too big for it."""
         out = []
         for title, about, repo, files in SUGGESTED.get(self.key, ()):
-            files = [{"name": n, "size": size} for n, size in files]
+            files = [{"name": n, "size": size, "vision": {"size": extra} if extra else None} for n, size, extra in files]
             f = files[self.best(files, vram, ram)]
             fit = self.fit(f, vram, ram)
             if fit != "big":
@@ -718,12 +879,23 @@ class LlamaCpp(Models):
         self.service = Service(self.name, self.app, [self.exe], settings["basalt_port"], settings.path.parent / "logs" / "llamacpp.log")
         self.command()
 
+    def vision(self, name):
+        """Where the picture file of a model goes. Its own name differs per model and would be the same for many."""
+        return self.dir / f"{name}.mmproj"
+
+    def sees(self, name):
+        return self.vision(name).is_file()
+
+    def parts(self, name):
+        eyes = self.vision(name)
+        return super().parts(name) + ([eyes] if eyes.is_file() else [])
+
     def files(self):
         """Whole models only: a split one counts once all its parts are here."""
         found = []
         for p in super().files():
             m = PART.search(p.name)
-            if not m or int(m[1]) == 1 and len(self.parts(p.name)) == int(m[2]):
+            if not m or int(m[1]) == 1 and len(super().parts(p.name)) == int(m[2]):
                 found.append(p)
         return found
 
@@ -731,6 +903,8 @@ class LlamaCpp(Models):
         name = self.current()
         self.service.cmd = [self.exe, "-m", self.dir / (name or ""), "--alias", self.alias(), "--host", "127.0.0.1", "--port",
                             self.service.port, "-c", self.context(), "-np", "1", "--cors-origins", "localhost", "--no-ui", "--offline"]
+        if name and self.sees(name):
+            self.service.cmd += ["--mmproj", self.vision(name)]
 
     def read(self):
         return json.loads(self.config.read_text("utf-8")) if self.config.exists() else {}
@@ -787,12 +961,13 @@ class LlamaCpp(Models):
             return "big"
         # Mixture-of-experts models stay quick with a part in RAM. Other large ones get slow.
         shares = f["size"] < 6 * GB or re.search(r"-a\d+b|gpt-oss", f["name"], re.I)
-        return "good" if f["size"] < vram * 0.8 + (ram * 0.6 if shares else 0) else "tight"
+        return "good" if total(f) < vram * 0.8 + (ram * 0.6 if shares else 0) else "tight"
 
     def api_name(self):
         return self.alias() if self.current() else None
 
     def prepare(self, cancel, progress=lambda *a: None, say=lambda text: None):
+        self.command()  # a picture file may have arrived since
         mark = self.root / "version.txt"
         if self.exe.exists() and mark.exists() and mark.read_text("utf-8").strip() == self.VERSION:
             return

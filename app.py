@@ -20,7 +20,7 @@ if WIN:
 else:
     import tray_linux as tray
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 TITLE = "Local AI"
 BG, SIDE, CARD, FIELD, LINE = "#0f1115", "#14171d", "#191d25", "#232833", "#272d39"
 TEXT, DIM, FAINT = "#eceef3", "#98a1b3", "#667085"
@@ -85,7 +85,7 @@ class Meter(ctk.CTkFrame):
 
 
 class App(ctk.CTk):
-    def __init__(self, settings=None, autostart=False):
+    def __init__(self, settings=None, autostart=False, hidden=False):
         ctk.set_appearance_mode("dark")
         super().__init__(fg_color=BG)
         self.title(TITLE)
@@ -109,6 +109,8 @@ class App(ctk.CTk):
         threading.Thread(target=self.self_update.clean, daemon=True).start()
         later = lambda f: lambda: self.events.put(f)
         self.tray = tray.Tray(asset("icon.ico"), TITLE, later(self.reveal), lambda: self.tray_menu(later))
+        if hidden and self.tray.shown:
+            self.withdraw()
         if autostart:
             self.after(600, self.start_all)
 
@@ -127,6 +129,7 @@ class App(ctk.CTk):
         self.webui = self.services[1]
         self.installer = core.Installer(self.s, self.updater, self.engine)
         self.coder = core.Coder(self.s, self.engine)
+        self.backup = core.ChatBackup(self.webui)
         self.states, self.listed = {}, None
         self.found, self.release, self.speed, self.measured = [], None, None, False
         for w in self.winfo_children():
@@ -146,7 +149,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(brand, text="", image=self.logo).pack(side="left")
         label(brand, TITLE, 16, weight="bold").pack(side="left", padx=(10, 0))
         self.nav, self.pages, self.get_buttons, self.connect = {}, {}, [], {}
-        for name in ("Home", "Models", "Code", "Logs", "Updates"):
+        for name in ("Home", "Models", "Code", "Logs", "Updates", "Settings"):
             b = ctk.CTkButton(side, text=name, anchor="w", height=36, corner_radius=8, font=font(13), fg_color="transparent",
                               hover_color=FIELD, text_color=DIM, command=lambda n=name: self.show(n))
             b.pack(fill="x", padx=12, pady=2)
@@ -175,7 +178,7 @@ class App(ctk.CTk):
         self.body = ctk.CTkFrame(main, fg_color="transparent")
         self.body.pack(fill="both", expand=True, padx=24, pady=(20, 6))
         for name, make in (("Home", self.home_page), ("Models", self.models_page), ("Code", self.code_page),
-                           ("Logs", self.logs_page), ("Updates", self.updates_page)):
+                           ("Logs", self.logs_page), ("Updates", self.updates_page), ("Settings", self.settings_page)):
             page = self.pages[name] = ctk.CTkFrame(self.body, fg_color="transparent")
             label(page, name, 22, weight="bold").pack(anchor="w", pady=(0, 14))
             make(page)
@@ -294,13 +297,14 @@ class App(ctk.CTk):
             row = ctk.CTkFrame(self.list, fg_color="transparent")
             row.pack(fill="x", pady=(0, 10))
             have = f["name"] in names
-            b = button(row, "Load" if have else "Download", lambda repo=repo, n=f["name"]: self.get_suggested(repo, n), height=30)
+            blind = have and f["vision"] and not self.engine.sees(f["name"])
+            b = button(row, "Get pictures" if blind else "Load" if have else "Download", lambda repo=repo, n=f["name"]: self.get_suggested(repo, n), height=30, width=100)
             b.pack(side="right", padx=(10, 6))
             text, color = ("On this PC", DIM) if have else FIT[fit]
             label(row, text, 12, color).pack(side="right")
             left = ctk.CTkFrame(row, fg_color="transparent")
             left.pack(side="left", padx=(6, 0))
-            label(left, f"{title}   {f['size'] / GB:.1f} GB", 13).pack(anchor="w")
+            label(left, f"{title}   {core.total(f) / GB:.1f} GB", 13).pack(anchor="w")
             label(left, about, 12, DIM).pack(anchor="w", pady=(1, 0))
             self.get_buttons.append((b, i == best and not have))
         if not items:
@@ -426,6 +430,72 @@ class App(ctk.CTk):
         label(page, "Basalt release notes", 13, DIM, "bold").pack(anchor="w", pady=(0, 8))
         self.notes = self.log_box(page, SANS)
         self.notes.pack(fill="both", expand=True)
+
+    def settings_page(self, page):
+        def row(title, about):
+            box = card(page)
+            box.pack(fill="x", pady=(0, 14))
+            text = ctk.CTkFrame(box, fg_color="transparent")
+            text.pack(side="left", padx=18, pady=16)
+            label(text, title, 14, weight="bold").pack(anchor="w")
+            label(text, about, 12, DIM, justify="left", wraplength=400).pack(anchor="w", pady=(4, 0))
+            return box
+        if WIN:
+            built = getattr(sys, "frozen", False)
+            box = row("Start with Windows", "Opens this app beside the clock when you sign in. It does not load a model, so it uses "
+                      "little memory." if built else "Works in the built app, not when it runs from source.")
+            self.startup = ctk.CTkSwitch(box, text="", width=44, fg_color=FIELD, progress_color=BLUE, button_color=TEXT,
+                                         button_hover_color=TEXT, command=self.set_startup, state="normal" if built else "disabled")
+            self.startup.pack(side="right", padx=(0, 18))
+            if core.starts_with_windows():
+                self.startup.select()
+        box = row("Chat backup", "Saves your chats, login, settings and uploaded files to one file. Keep it private: anyone who has it "
+                                 "can read them. Models are not in it.")
+        self.b_restore = button(box, "Restore", self.restore_chats)
+        self.b_restore.pack(side="right", padx=(0, 18))
+        self.b_backup = button(box, "Back up", self.back_up_chats, True)
+        self.b_backup.pack(side="right", padx=8)
+
+    def set_startup(self):
+        on = bool(self.startup.get())
+        try:
+            core.start_with_windows(on, sys.executable)
+            self.status.configure(text="Opens beside the clock when you sign in." if on else "No longer starts with Windows.")
+        except Problem as e:
+            (self.startup.deselect if on else self.startup.select)()
+            messagebox.showerror(TITLE, str(e), parent=self)
+
+    def with_chat_off(self, job):
+        """Runs job while Open WebUI is off, and starts it again if it was on."""
+        on = self.webui.state()[0] != "off"
+        if on:
+            self.say("Stopping Open WebUI for a moment...")
+            self.webui.stop()
+        try:
+            return job()
+        finally:
+            if on:
+                core.start_all([self.webui], threading.Event(), self.say)
+
+    def back_up_chats(self):
+        if self.states.get(self.webui.name, ("off",))[0] != "off" and not messagebox.askokcancel(
+                TITLE, "Open WebUI closes for about a minute while this runs. A reply that is being written stops. Continue?", parent=self):
+            return
+        dest = filedialog.asksaveasfilename(parent=self, title="Save the chat backup", defaultextension=".zip",
+                                            filetypes=[("Zip file", "*.zip")],
+                                            initialfile=f"Local AI chats {time.strftime('%Y-%m-%d')}.zip")
+        if dest:
+            self.work("Backup", lambda: self.with_chat_off(lambda: self.backup.save(dest, self.cancel, self.progress)),
+                      lambda _: self.status.configure(text=f"Saved {Path(dest).name}."), True)
+
+    def restore_chats(self):
+        source = filedialog.askopenfilename(parent=self, title="Choose a chat backup", filetypes=[("Zip file", "*.zip")])
+        if source and messagebox.askyesno(
+                TITLE, f"Replace the chats, login and settings on this PC with the ones in {Path(source).name}?\n\nOnly use a backup that "
+                       "you made. What is here now is kept in a folder beside it, and you may have to sign in again.",
+                default="no", icon="warning", parent=self):
+            self.work("Restore", lambda: self.with_chat_off(lambda: self.backup.restore(source, self.cancel)),
+                      lambda old: self.status.configure(text="Restored." + (f" Your old chats are in {old.name}." if old else "")), True)
 
     def switch_engine(self, name):
         key = next(e.key for e in core.ENGINES if e.name == name)
@@ -610,7 +680,7 @@ class App(ctk.CTk):
         stop = mode == "stop"
         self.b_main.configure(text=action, hover_color=LINE if stop else BLUE_HOVER)
         def on(b, ok):
-            primary = b in (self.b_load, self.b_get, self.b_update, self.b_open, self.b_app) or b is self.b_main and not stop
+            primary = b in (self.b_load, self.b_get, self.b_update, self.b_open, self.b_app, self.b_backup) or b is self.b_main and not stop
             b.configure(state="normal" if ok else "disabled", fg_color=BLUE if primary and ok else FIELD)
         on(self.b_main, not self.busy or self.busy == "Start" and stop)
         on(self.b_chat, self.states.get(self.webui.name, ("off",))[0] == "ready")
@@ -636,6 +706,8 @@ class App(ctk.CTk):
             value.configure(text=text)
             on(b, name == "Address" or model)
         on(self.b_update, not self.busy and self.release)
+        for b in (self.b_backup, self.b_restore):
+            on(b, not self.busy and self.webui.installed())
 
     def tail(self):
         for svc in self.everything:
@@ -805,7 +877,7 @@ class App(ctk.CTk):
                 row.pack(fill="x", pady=5)
                 text, color = FIT[self.engine.fit(f, *self.memory())]
                 label(row, text, 12, color).pack(side="right", padx=(10, 6))
-                ctk.CTkRadioButton(row, text=f"{f['name']}   {f['size'] / GB:.1f} GB", value=i, variable=self.choice,
+                ctk.CTkRadioButton(row, text=f"{f['name']}   {core.total(f) / GB:.1f} GB", value=i, variable=self.choice,
                                    font=font(12), text_color=TEXT, fg_color=BLUE, hover_color=BLUE_HOVER, border_color=FAINT,
                                    radiobutton_width=18, radiobutton_height=18).pack(side="left")
             self.update_idletasks()
@@ -819,27 +891,29 @@ class App(ctk.CTk):
         return (self.stats.get("vram_total") or 0) * 1024 ** 2, self.stats.get("ram_total", 0)
 
     def get_suggested(self, repo, name):
-        if name in self.engine.names():
-            return self.load_model(name)
-
         def job():
             f = next((f for f in core.list_hf_files(repo, self.engine.ext) if f["name"] == name), None)
             if not f:
                 raise Problem("This model is no longer on Hugging Face under that name. Paste a link to another one.")
             return f
-        self.work("Search", job, self.get_model)
+        if name in self.engine.names() and self.engine.sees(name):
+            self.load_model(name)
+        else:
+            self.work("Search", job, self.get_model)
 
     def get_model(self, f=None):
         f = f or self.found[self.choice.get()]
         warning = self.engine.warning(f, *self.memory())
         if warning and not messagebox.askyesno(TITLE, warning + "\n\nDownload it anyway?", default="no", parent=self):
             return
-        if f["name"] in self.engine.names():
+        want = [(p, self.engine.dir / p["name"]) for p in f["parts"]]
+        if f.get("vision"):
+            want.insert(0, (f["vision"], self.engine.vision(f["name"])))  # first, so a model that is here can use it
+        if f["name"] in self.engine.names() and all(dest.exists() for _, dest in want):
             return self.load_model(f["name"])
 
         def job():
-            for p in f["parts"]:
-                dest = self.engine.dir / p["name"]
+            for p, dest in want:
                 if not dest.exists():
                     core.download(p["url"], dest, p["size"], p["sha256"], self.cancel, self.progress)
         self.work("Download", job,
@@ -943,7 +1017,7 @@ class App(ctk.CTk):
 
     def close(self, leave=False):
         """The window's X keeps running programs reachable from the tray; Quit in the tray (leave) ends the app."""
-        if self.busy in ("Update", "Stop"):
+        if self.busy in ("Update", "Stop", "Backup", "Restore"):
             messagebox.showinfo(TITLE, f"{self.busy} is still running. Close the window when it is done.", parent=self)
             return
         if self.busy in ("Setup", "Download") and not messagebox.askyesno(
@@ -985,12 +1059,15 @@ def main():
             svc.stop()
         return
     if not tray.only_copy(20 if "--updated" in sys.argv else 0):  # after an update, the old copy gets time to close
-        tray.show_running_app()
+        if "--tray" not in sys.argv:
+            tray.show_running_app()
         return
     if not WIN and getattr(sys, "frozen", False):
         core.add_menu_entry(Path(sys.executable), asset("logo.png"))
     try:
-        App(autostart="--start" in sys.argv).mainloop()
+        if WIN and getattr(sys, "frozen", False) and core.starts_with_windows():
+            core.start_with_windows(True, sys.executable)  # the app may have moved since
+        App(autostart="--start" in sys.argv, hidden="--tray" in sys.argv).mainloop()
     except Problem as e:
         messagebox.showerror(TITLE, str(e))
 

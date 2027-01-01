@@ -19,10 +19,13 @@ Local AI sets up and runs three open source programs for you:
 - **Switches engines** from a menu. The chat page and OpenCode follow.
 - **Suggests models for your PC.** Each has one **Download** button that also checks and loads it.
 - **Adds any other model from a link.** Paste a Hugging Face page and pick a file. Every file shows whether it fits your PC. Interrupted downloads continue where they stopped.
+- **Reads pictures.** Gemma 4 and the Qwen3.5 models in the suggestions come with the extra file this needs, so you can add a picture to a chat. For other llama.cpp models, the app gets that file too when the model page has one.
 - **Works with other apps.** The **Code** page shows the address and model name to paste into editor extensions and other tools.
 - **Shows live usage:** processor, memory and reply speed, plus load, memory and temperature for NVIDIA cards.
 - **Sets the context size**, which is how much of a chat the model can hold.
 - **Warns you when memory runs low** with Basalt, and names the programs using the most.
+- **Backs up your chats** to one file, and restores them.
+- **Can start with Windows,** beside the clock and without loading a model. This is off until you turn it on.
 - **Updates itself and Basalt.** If a new version does not start, the old one stays.
 - **Shows the logs**, with warnings and errors in color. **Copy** leaves out your user name, emails and keys.
 
@@ -72,6 +75,7 @@ After that, **Local AI** is in your applications menu.
 
 ## Good to know
 
+- **Keep chat backups private.** The file is not encrypted. It holds your chats, your login and any keys you saved in Open WebUI. Only restore backups you made yourself. A restore keeps what was there before in a `before-restore` folder in `OpenWebUI/data`.
 - **Coding needs room.** Use a context size of 64K or more if your memory allows it. Small models make mistakes, so read the changes before you keep them.
 - **Only open projects you trust.** A project can hold its own `opencode.json`, which can change what OpenCode asks about.
 - **Allow always** in OpenCode stops it from asking about similar actions. **Allow once** is safer.
@@ -80,9 +84,9 @@ After that, **Local AI** is in your applications menu.
 - **"Fits your PC" is an estimate** from the file's size and name, your RAM, and your graphics memory if you have an NVIDIA card. AMD and Intel cards are not counted, so a model may run better than it says.
 - **Out of memory?** Close other programs, such as your browser, or pick a smaller context size or model.
 - **Already have Basalt and Open WebUI?** Edit `settings.json` next to the app and set `basalt_app`, `uv` and `openwebui` to your folders. The file appears after setup or after you change a setting. You can also create it yourself.
-- **To uninstall,** stop everything and delete the folder. Basalt also keeps a small cache in `.cache/basalt` in your user folder. On Ubuntu, also delete `~/.local/share/applications/local-ai.desktop` and `~/.local/share/icons/local-ai.png`.
+- **To uninstall,** turn off **Start with Windows**, stop everything and delete the folder. Basalt also keeps a small cache in `.cache/basalt` in your user folder. On Ubuntu, also delete `~/.local/share/applications/local-ai.desktop` and `~/.local/share/icons/local-ai.png`.
 
-`LocalAI.exe --start` opens the app and starts everything. `LocalAI.exe --stop` stops everything without opening a window. On Ubuntu, use `LocalAI` instead.
+`LocalAI.exe --start` opens the app and starts everything. `LocalAI.exe --stop` stops everything without opening a window. `LocalAI.exe --tray` opens the app beside the clock. On Ubuntu, use `LocalAI` instead.
 
 ### What has been tested
 
