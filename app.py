@@ -134,8 +134,16 @@ class App(ctk.CTk):
         self.found, self.release, self.speed, self.usual, self.measured = [], None, None, None, False
         for w in self.winfo_children():
             w.destroy()
+        for timer in self.dead_timers():
+            self.tk.call("after", "cancel", timer)
         self.everything = *self.services, self.coder.service
         self.build()
+
+    def dead_timers(self):
+        """Timers of widgets that are gone. A new widget can get the name such a timer calls, and would then be called in its place."""
+        call, items = self.tk.call, self.tk.splitlist
+        return [t for t in items(call("after", "info"))
+                if not items(call("info", "commands", items(items(call("after", "info", t))[0])[0]))]
 
     # ------------------------------------------------------------ layout
 

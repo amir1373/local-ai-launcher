@@ -65,6 +65,18 @@ def test_every_page_and_engine(window):
     assert core.Settings(w.s.path)["engine"] == "strata"
 
 
+def test_a_switch_leaves_no_timers_behind(window):
+    w = window
+    w.load()
+    w.load()
+    assert not w.dead_timers()
+    box = app.ctk.CTkTextbox(w)
+    box.destroy()
+    assert w.dead_timers()  # what load() has to clear
+    w.load()
+    assert not w.dead_timers()
+
+
 def test_ready_to_start_once_installed(window):
     w = window
     w.switch_engine("llama.cpp")
