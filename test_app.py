@@ -1,4 +1,5 @@
 """Opens the real window without starting anything. Skipped where there is no screen."""
+import time
 import tkinter
 import traceback
 
@@ -38,6 +39,7 @@ def until(w, ok):
     while not ok():
         assert not stop, "waited too long"
         w.update()
+        time.sleep(0.01)  # lets the background threads run
         assert not w.errors, w.errors.pop()
     w.after_cancel(timer)
 
