@@ -1,4 +1,5 @@
 """Opens the real window without starting anything. Skipped where there is no screen."""
+import sys
 import time
 import tkinter
 import traceback
@@ -46,7 +47,9 @@ def until(w, ok):
     w.after(0, look)
     w.mainloop()
     assert not w.errors, w.errors.pop()
-    assert ok(), "waited too long"
+    if not ok():
+        stuck = "".join("\n" + "".join(traceback.format_stack(f)[-8:]) for f in sys._current_frames().values())
+        raise AssertionError(f"waited too long. busy: {w.busy}, engine: {w.engine.key}, states: {w.states}{stuck}")
 
 
 def test_every_page_and_engine(window):
@@ -84,9 +87,10 @@ def test_ready_to_start_once_installed(window):
 
 def test_suggestions_and_search_results(window, monkeypatch):
     w, asked = window, []
-    pc = {**core.usage(), "vram_total": 8192, "gpu": 0, "vram_used": 0, "temp": 0, "ram_total": 32 * core.GB}
-    monkeypatch.setattr(core, "usage", lambda: dict(pc))  # the window looks again on its own
-    w.stats = pc
+    pc = {**core.usage(), "low": "", "vram_total": 8192, "gpu": 0, "vram_used": 0, "temp": 0, "ram_total": 32 * core.GB}
+    monkeypatch.setattr(core, "usage", lambda: dict(pc))
+    w.wake.set()
+    until(w, lambda: w.stats.get("ram_total") == pc["ram_total"] and w.stats.get("vram_total") == 8192)  # a real look may be on its way
     w.show_suggestions()
     assert len(w.get_buttons) == 4 and [best for _, best in w.get_buttons] == [True, False, False, False]
     assert w.get_buttons[0][0].cget("state") == "normal" and not w.b_get.winfo_manager()
