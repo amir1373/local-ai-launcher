@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
 
@@ -10,23 +10,80 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # Programs built on Ubuntu 22.04 also run on newer versions.
+        os: [windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m venv .venv
-      - run: .venv\Scripts\python -m pip install -r requirements.txt
-      - run: .venv\Scripts\python -m pytest -q
-      - run: .\build.ps1
-      - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
+
+      - name: Test and build on Windows
+        if: runner.os == 'Windows'
         run: |
-          $hash = (Get-FileHash LocalAI.exe).Hash.ToLower()
-          gh release create $env:GITHUB_REF_NAME LocalAI.exe --title "Local AI $env:GITHUB_REF_NAME" --generate-notes --notes "SHA-256 of LocalAI.exe: ``$hash``"
+          $ErrorActionPreference = 'Stop'
+          .venv\Scripts\python -m pip install -r requirements.txt
+          .venv\Scripts\python -m pytest -q
           if ($LASTEXITCODE) { exit 1 }
+          .\build.ps1
+          $p = Start-Process .\LocalAI.exe --check -PassThru -Wait
+          if ($p.ExitCode) { throw 'The program does not start.' }
+
+      - name: Test and build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb imagemagick fonts-ubuntu
+          .venv/bin/python -m pip install -r requirements.txt
+          xvfb-run -a .venv/bin/python -m pytest -q -rs
+          sh build.sh
+          ./LocalAI --check
+          xvfb-run -a -s "-screen 0 1100x760x24" sh -c './LocalAI & sleep 15; import -window root window.png; kill -0 $! && kill $!'
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            LocalAI.exe
+            LocalAI-linux-*.tar.gz
+            window.png
+
+  # Downloads the real engine, a small model, OpenCode and Open WebUI, and has each of them answer.
+  live:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install psutil==7.2.2
+      - run: python live_test.py --chat
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, live]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files="LocalAI.exe LocalAI-linux-x64.tar.gz LocalAI-linux-arm64.tar.gz"
+          { echo "SHA-256 checksums:"; echo '```'; sha256sum $files; echo '```'; } > notes.md
+          gh release create "$GITHUB_REF_NAME" $files --title "Local AI $GITHUB_REF_NAME" --generate-notes --notes-file notes.md

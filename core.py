@@ -1,27 +1,38 @@
-"""Everything Local AI does that is not drawing: services, usage, models and updates."""
+"""Everything Local AI does that is not drawing: services, usage, models, coding and updates."""
+import base64
 import ctypes
 import hashlib
 import json
 import os
+import platform
 import re
+import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 import zipfile
 from pathlib import Path
 
 import psutil
 
-NO_WINDOW = 0x08000000
-NEW_GROUP = 0x00000200
+WIN = sys.platform == "win32"
+ARM = platform.machine().lower() in ("arm64", "aarch64")
+PLATFORM = "windows-x64" if WIN else "linux-arm64" if ARM else "linux-x64"
+EXE = ".exe" if WIN else ""
+NO_WINDOW = 0x08000000 if WIN else 0
+DETACHED = {"creationflags": NO_WINDOW | 0x00000200} if WIN else {"start_new_session": True}
 GB = 1024 ** 3
 AGENT = {"User-Agent": "local-ai-launcher"}
 BASALT_REPO = "jesdga95/basalt"
+APP_REPO = "amir1373/local-ai-launcher"
 # Families whose experts Basalt can keep in system RAM, so the file may be larger than the card.
 SPLITS_TO_RAM = ("qwen4", "qwen3.8-flash", "qwen3.6-35b", "flash-next", "deepseek", "hy4", "ernie")
 
@@ -39,18 +50,26 @@ def home_dir():
 
 
 class Settings:
-    """settings.json beside the program. Basalt and OpenWebUI live in this folder, or beside it if they already do."""
+    """settings.json beside the program. What the app installs lives in this folder, or beside it if Basalt already does."""
 
     def __init__(self, path=None):
         self.home = home_dir()
         self.path = Path(path) if path else self.home / "settings.json"
         drive = self.home.parent if (self.home.parent / "Basalt" / "app").exists() else self.home
         self.data = {
+            "engine": "",
             "basalt_app": str(drive / "Basalt" / "app"),
-            "uv": str(drive / "Basalt" / "uv" / "uv.exe"),
+            "llamacpp": str(drive / "LlamaCpp"),
+            "uv": str(drive / "Basalt" / "uv" / f"uv{EXE}"),
             "openwebui": str(drive / "OpenWebUI"),
+            "opencode": str(drive / "OpenCode"),
             "basalt_port": 8080,
+            "strata_port": 8080,
+            "ollama_port": 11434,
+            "ollama_model": "",
             "openwebui_port": 3000,
+            "opencode_port": 4096,
+            "code_folders": [],
             "open_browser": True,
             "model_entries": {},
         }
@@ -82,7 +101,13 @@ def child_env(extra=None):
             env.pop(key, None)
         env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(bundle))
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
+        if WIN:
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        else:
+            old = env.pop("LD_LIBRARY_PATH_ORIG", None)
+            env.pop("LD_LIBRARY_PATH", None)
+            if old:
+                env["LD_LIBRARY_PATH"] = old
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     env.update(extra or {})
@@ -95,17 +120,53 @@ def run(cmd, cwd=None, timeout=600, env=None):
     return p.returncode, p.stdout.decode("utf-8", "replace").strip()
 
 
-def get_json(url, timeout=15):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=timeout) as r:
+def open_page(url):
+    if WIN:
+        webbrowser.open(url)
+    else:
+        subprocess.Popen(["xdg-open", url], env=child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **DETACHED)
+
+
+def add_menu_entry(exe, logo):
+    """Linux: lists the app in the applications menu, since file managers there do not start programs."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    icon, entry = data / "icons" / "local-ai.png", data / "applications" / "local-ai.desktop"
+    path = str(exe).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`").replace("%", "%%")
+    try:
+        for p in (icon, entry):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(logo, icon)
+        entry.write_text(f'[Desktop Entry]\nType=Application\nName=Local AI\nExec="{path}"\nIcon={icon}\nCategories=Utility;\n', "utf-8")
+    except OSError:
+        pass  # the app works without it
+
+
+def unpack(archive, folder):
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(folder)
+    else:
+        with tarfile.open(archive) as t:
+            t.extractall(folder, filter="data")
+
+
+def get_json(url, timeout=15, headers=None, body=None):
+    """GETs JSON, or POSTs body when there is one."""
+    data = None if body is None else json.dumps(body).encode()
+    head = {**AGENT, **({"Content-Type": "application/json"} if data else {}), **(headers or {})}
+    with urllib.request.urlopen(urllib.request.Request(url, data, head), timeout=timeout) as r:
         return json.loads(r.read())
 
 
 # ---------------------------------------------------------------- services
 
 class Service:
+    external = False  # True for a program that the user starts and stops, which this app only talks to
+
     def __init__(self, name, root, cmd, port, log, env=None, bat=""):
         self.name, self.root, self.cmd, self.port = name, Path(root), cmd, port
-        self.log, self.env, self.bat = Path(log), env, bat
+        self.log, self.env, self.bat, self.cwd = Path(log), env, bat, self.root
 
     def installed(self):
         return Path(self.cmd[0]).exists()
@@ -114,7 +175,13 @@ class Service:
         root = str(self.root).lower() + os.sep
         found = {}
         for p in psutil.process_iter(["exe"]):
-            if (p.info["exe"] or "").lower().startswith(root):
+            paths = [p.info["exe"] or ""]
+            if not WIN:  # a script's exe is the Python that runs it
+                try:
+                    paths += p.cmdline()[:2]
+                except psutil.Error:
+                    pass
+            if any(x.lower().startswith(root) for x in paths):
                 found[p.pid] = p
         for p in list(found.values()):
             try:
@@ -137,8 +204,11 @@ class Service:
     def state(self):
         """(state, load percent); state is off, starting or ready."""
         h = self.health()
-        if h and h.get("loaded", h.get("status") is True):
-            return "ready", None
+        if h and h.get("loaded", h.get("status") in (True, "ok")):
+            # Another program may answer on this port. Once seen to be ours, it stays ours until it stops answering.
+            self.ours = getattr(self, "ours", False) or self.external or bool(self.processes())
+            return ("ready" if self.ours else "off"), None
+        self.ours = False
         if h or self.processes():
             return "starting", (h or {}).get("percent")
         return "off", None
@@ -156,9 +226,8 @@ class Service:
             except OSError:
                 pass  # another program has it open: add to it instead
         with open(self.log, "ab") as out:
-            return subprocess.Popen([str(c) for c in self.cmd], cwd=self.root, env=child_env(self.env),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                    creationflags=NO_WINDOW | NEW_GROUP)
+            return subprocess.Popen([str(c) for c in self.cmd], cwd=self.cwd, env=child_env(self.env),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **DETACHED)
 
     def stop(self):
         for _ in range(3):
@@ -172,23 +241,56 @@ class Service:
                     pass
             psutil.wait_procs(procs, timeout=8)
         if self.processes():
-            raise Problem(f"{self.name} did not stop. Try again, or end it in Task Manager.")
+            raise Problem(f"{self.name} did not stop. Try again, or restart the PC.")
 
 
-def make_services(s):
-    logs = s.path.parent / "logs"
-    app, web = Path(s["basalt_app"]), Path(s["openwebui"])
-    basalt = Service("Basalt", app, [app / "bin" / "basalt.exe", "serve", "--config", "basalt_config.json"],
-                     s["basalt_port"], logs / "basalt.log", bat="Start Basalt.bat")
-    webui = Service("Open WebUI", web, [web / "venv" / "Scripts" / "open-webui.exe", "serve", "--host", "127.0.0.1",
-                                        "--port", str(s["openwebui_port"])],
-                    s["openwebui_port"], logs / "openwebui.log", bat="Start Open WebUI.bat",
+class WebUI(Service):
+    """Open WebUI. It keeps the address of its AI server in its database, so a change of engine is written there."""
+    known = ()
+
+    def start(self):
+        self.point()
+        return super().start()
+
+    def point(self):
+        """Swaps this app's own addresses for the engine in use. Servers the user added stay as they are."""
+        db, url, key = self.root / "data" / "webui.db", self.env["OPENAI_API_BASE_URL"], "openai.api_base_urls"
+        if not db.exists():
+            return
+        try:
+            con = sqlite3.connect(db, timeout=5)
+            try:
+                row = con.execute("select value from config where key = ?", (key,)).fetchone()
+                old = json.loads(row[0]) if row else []
+                new = list(dict.fromkeys(url if u.rstrip("/") in self.known else u for u in old))
+                if new != old and len(new) == len(old):  # its keys are stored by position
+                    con.execute("update config set value = ? where key = ?", (json.dumps(new), key))
+                    con.commit()
+            finally:
+                con.close()
+        except (sqlite3.Error, ValueError, AttributeError) as e:
+            raise Problem(f"Could not point Open WebUI at the chosen engine: {e}")
+
+
+def python_program(venv, name):
+    return Path(venv) / (f"Scripts/{name}.exe" if WIN else f"bin/{name}")
+
+
+def make_services(s, engine=None):
+    """(the chosen engine's service, Open WebUI)."""
+    engines = make_engines(s)
+    engine = engine or engines[s["engine"] or "basalt"]
+    web = Path(s["openwebui"])
+    webui = WebUI("Open WebUI", web, [python_program(web / "venv", "open-webui"), "serve", "--host", "127.0.0.1",
+                                      "--port", str(s["openwebui_port"])],
+                    s["openwebui_port"], s.path.parent / "logs" / "openwebui.log", bat="Start Open WebUI.bat",
                     env={"DATA_DIR": str(web / "data"), "HF_HOME": str(web / "cache"),
-                         "OPENAI_API_BASE_URL": f"http://127.0.0.1:{s['basalt_port']}/v1",
+                         "OPENAI_API_BASE_URL": engine.url,
                          "OPENAI_API_KEY": "none", "ENABLE_OLLAMA_API": "false",
                          # Only Open WebUI's own page may use it, not other sites open in the browser.
                          "CORS_ALLOW_ORIGIN": ";".join(f"http://{h}:{s['openwebui_port']}" for h in ("127.0.0.1", "localhost"))})
-    return basalt, webui
+    webui.known = {e.url for e in engines.values()} | {e.url.replace("127.0.0.1", "localhost") for e in engines.values()}
+    return engine.service, webui
 
 
 def start_all(services, cancel, say=lambda text: None):
@@ -331,7 +433,7 @@ def download(url, dest, size, digest, cancel, progress=lambda phase, done, total
 
 # ---------------------------------------------------------------- models
 
-def parse_hf_link(link):
+def parse_hf_link(link, ext=".basalt"):
     """(repo, revision, file or None) from a Hugging Face link or an owner/name."""
     link = link.strip()
     if re.fullmatch(r"[\w.-]+/[\w.-]+", link):
@@ -349,13 +451,17 @@ def parse_hf_link(link):
         rev = parts[3]
         if parts[2] != "tree" and len(parts) > 4:
             file = "/".join(parts[4:])
-            if not file.lower().endswith(".basalt"):
-                raise Problem("Basalt only runs .basalt files. This link is to another format.")
+            if not file.lower().endswith(ext):
+                raise Problem(f"This engine only runs {ext} files. This link is to another format.")
     return repo, rev, file
 
 
-def list_hf_files(link):
-    repo, rev, wanted = parse_hf_link(link)
+PART = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.I)
+
+
+def list_hf_files(link, ext=".basalt"):
+    """[{name, size, parts}] smallest first. A model split over several files is one item, named after its first file."""
+    repo, rev, wanted = parse_hf_link(link, ext)
     q = urllib.parse.quote
     try:
         tree = get_json(f"https://huggingface.co/api/models/{repo}/tree/{q(rev, safe='')}?recursive=true")
@@ -365,10 +471,15 @@ def list_hf_files(link):
         raise Problem(f"Could not reach Hugging Face: {e}")
     files = [{"name": Path(f["path"]).name, "size": f["size"], "sha256": f["lfs"]["oid"],
               "url": f"https://huggingface.co/{repo}/resolve/{q(rev, safe='')}/{q(f['path'])}"}
-             for f in tree if f["path"].lower().endswith(".basalt") and f.get("lfs") and wanted in (None, f["path"])]
-    if not files:
-        raise Problem("No .basalt files there. Basalt cannot run GGUF or safetensors models.")
-    return sorted(files, key=lambda f: f["size"])
+             for f in tree if f["path"].lower().endswith(ext) and f.get("lfs") and "mmproj" not in f["path"].lower()
+             and (wanted is None or PART.sub("", f["path"]) == PART.sub("", wanted))]
+    models = {}
+    for f in sorted(files, key=lambda f: f["name"]):
+        models.setdefault(PART.sub("", f["name"]), []).append(f)
+    if not models:
+        raise Problem(f"No {ext} files there. This engine cannot run other formats.")
+    return sorted(({"name": p[0]["name"], "size": sum(f["size"] for f in p), "parts": p} for p in models.values()),
+                  key=lambda f: f["size"])
 
 
 def best_file(files, vram_gb):
@@ -395,15 +506,49 @@ def fit_warning(name, size, vram, ram):
     return None
 
 
+def best_gguf(files, vram, ram):
+    """The largest file that fits the graphics card, but at least the common Q4_K_M quality when RAM can hold the rest."""
+    fits = [i for i, f in enumerate(files) if f["size"] < vram * 0.8]
+    q4 = [i for i, f in enumerate(files) if "q4_k_m" in f["name"].lower() and f["size"] < vram * 0.8 + ram * 0.6]
+    return max(fits + q4, key=lambda i: files[i]["size"], default=0)
+
+
 class Models:
+    """Basalt and its models. The other engines offer the same methods, so the window treats them alike."""
+    key, name, ext = "basalt", "Basalt", ".basalt"
+    about = "Fastest, for NVIDIA RTX 50 cards. Runs .basalt models."
+
     def __init__(self, settings):
         self.s = settings
         self.app = Path(settings["basalt_app"])
         self.dir = self.app / "models"
         self.config = self.app / "basalt_config.json"
+        self.exe = self.app / "bin" / f"basalt{EXE}"
+        self.url = f"http://127.0.0.1:{settings['basalt_port']}/v1"
+        self.service = Service(self.name, self.app, [self.exe, "serve", "--config", "basalt_config.json"], settings["basalt_port"],
+                               settings.path.parent / "logs" / "basalt.log", env=basalt_env(self.app), bat="Start Basalt.bat")
+
+    def prepare(self, cancel, progress=lambda *a: None, say=lambda text: None):
+        """Gets what the engine needs before it starts."""
 
     def files(self):
-        return sorted(self.dir.glob("*.basalt"), key=lambda p: p.name.lower()) if self.dir.exists() else []
+        return sorted(self.dir.glob("*" + self.ext), key=lambda p: p.name.lower()) if self.dir.exists() else []
+
+    def names(self):
+        return [p.name for p in self.files()]
+
+    def best(self, files, vram, ram):
+        return best_file(files, vram / GB)
+
+    def warning(self, f, vram, ram):
+        return fit_warning(f["name"], f["size"], vram, ram)
+
+    def context(self):
+        return self.setting("max-context", 32768)
+
+    def for_code(self):
+        """(model name in the API, its context size)"""
+        return self.setting("alias", "local"), self.context()
 
     def read(self):
         return json.loads(self.config.read_text("utf-8-sig"))
@@ -448,6 +593,32 @@ class Models:
         except (OSError, ValueError, LookupError):
             return default
 
+    def delete(self, name, in_use=False):
+        """Deletes a model file for good."""
+        if name == self.current():
+            if in_use:
+                raise Problem("This model is running. Stop it or load another one first.")
+            self.forget()
+        self.s["model_entries"].pop(name, None)
+        self.s.save()
+        try:
+            for p in self.parts(name):
+                p.unlink()
+        except OSError as e:
+            raise Problem(f"Could not delete {name}: {e.strerror}.")
+
+    def parts(self, name):
+        """Every file of a model."""
+        m = PART.search(name)
+        names = [PART.sub(f"-{i:05}-of-{m[2]}", name) for i in range(1, int(m[2]) + 1)] if m else [name]
+        return [self.dir / n for n in names if (self.dir / n).is_file()]
+
+    def size(self, name):
+        return sum(p.stat().st_size for p in self.parts(name))
+
+    def forget(self):
+        write_json(self.config, {**self.read(), "models": []})
+
     def set_context(self, tokens):
         """Sets how much text the current model can hold. It counts from Basalt's next start."""
         before, cfg = self.config.read_bytes(), self.read()
@@ -456,10 +627,345 @@ class Models:
 
     def apply(self, cfg, before):
         write_json(self.config, cfg)
-        code, text = run([self.app / "bin" / "basalt.exe", "config", "check", self.config], cwd=self.app, timeout=60)
+        code, text = run([self.exe, "config", "check", self.config], cwd=self.app, timeout=60, env=basalt_env(self.app))
         if code:
             self.config.write_bytes(before)
             raise Problem(f"Basalt refused the settings for this model:\n{text[-600:]}")
+
+
+def basalt_env(app):
+    """Linux looks for NVIDIA's cuBLAS, kept beside Basalt, only where it is told to."""
+    if WIN:
+        return {}
+    return {"LD_LIBRARY_PATH": os.pathsep.join(filter(None, [str(Path(app) / "bin"), os.environ.get(
+        "LD_LIBRARY_PATH_ORIG" if getattr(sys, "_MEIPASS", None) else "LD_LIBRARY_PATH")]))}
+
+
+class LlamaCpp(Models):
+    """llama.cpp's own server. Its Vulkan build runs on NVIDIA, AMD and Intel cards, and on the processor without one."""
+    key, name, ext = "llamacpp", "llama.cpp", ".gguf"
+    about = "Works on most PCs, with or without a graphics card. Runs .gguf models."
+    VERSION = "b13880"
+    FILE = {
+        "windows-x64": ("win-vulkan-x64.zip", 31274323, "7cdfd16bd222b31295d97ef27154d55a0604b097fa6231e773dd00152900b95a"),
+        "linux-x64": ("ubuntu-vulkan-x64.tar.gz", 33153923, "de8998146335e3b1b3a05833e465219c067ff10b4794c3b100fe20b45f6ddb35"),
+        "linux-arm64": ("ubuntu-vulkan-arm64.tar.gz", 28568935, "9f9304d0878ad8d49e4eaa488d3b3418b582b349f85d69962712630c348aa38a"),
+    }[PLATFORM]
+
+    def __init__(self, settings):
+        self.s, self.root = settings, Path(settings["llamacpp"])
+        self.app, self.dir, self.config = self.root / "app", self.root / "models", self.root / "config.json"
+        self.exe = self.app / f"llama-server{EXE}"
+        self.url = f"http://127.0.0.1:{settings['basalt_port']}/v1"  # one engine runs at a time, so they share a port
+        self.service = Service(self.name, self.app, [self.exe], settings["basalt_port"], settings.path.parent / "logs" / "llamacpp.log")
+        self.command()
+
+    def files(self):
+        """Whole models only: a split one counts once all its parts are here."""
+        found = []
+        for p in super().files():
+            m = PART.search(p.name)
+            if not m or int(m[1]) == 1 and len(self.parts(p.name)) == int(m[2]):
+                found.append(p)
+        return found
+
+    def command(self):
+        name = self.current()
+        self.service.cmd = [self.exe, "-m", self.dir / (name or ""), "--alias", self.alias(), "--host", "127.0.0.1", "--port",
+                            self.service.port, "-c", self.context(), "-np", "1", "--cors-origins", "localhost", "--no-ui", "--offline"]
+
+    def read(self):
+        return json.loads(self.config.read_text("utf-8")) if self.config.exists() else {}
+
+    def current(self):
+        try:
+            name = self.read().get("model")
+        except ValueError:
+            return None
+        return name if name and (self.dir / name).is_file() else None
+
+    def alias(self):
+        return re.sub(r"[^a-z0-9.]+", "-", PART.sub("", self.current() or "local").lower().removesuffix(self.ext)).strip("-")
+
+    def setting(self, key, default):
+        return default
+
+    def context(self):
+        try:
+            return self.read().get("context", 16384)
+        except ValueError:
+            return 16384
+
+    def for_code(self):
+        return self.alias(), self.context()
+
+    def write(self, **changes):
+        self.root.mkdir(parents=True, exist_ok=True)
+        write_json(self.config, {**self.read(), **changes})
+        self.command()
+
+    def select(self, name):
+        if name not in self.names():
+            raise Problem(f"{name} is not in {self.dir}.")
+        self.write(model=name)
+
+    def forget(self):
+        self.write(model=None)
+
+    def set_context(self, tokens):
+        self.write(context=tokens)
+
+    def best(self, files, vram, ram):
+        return best_gguf(files, vram, ram)
+
+    def warning(self, f, vram, ram):
+        if ram and f["size"] > vram + ram * 0.8:
+            return f"This file is {f['size'] / GB:.1f} GB, more than your graphics card and free RAM can hold. It may not start."
+
+    def prepare(self, cancel, progress=lambda *a: None, say=lambda text: None):
+        mark = self.root / "version.txt"
+        if self.exe.exists() and mark.exists() and mark.read_text("utf-8").strip() == self.VERSION:
+            return
+        say("Getting llama.cpp...")
+        tail, size, digest = self.FILE
+        z = download(f"https://github.com/ggml-org/llama.cpp/releases/download/{self.VERSION}/llama-{self.VERSION}-bin-{tail}",
+                     self.root / "llamacpp.download", size, digest, cancel, progress)
+        new = self.root / "new"
+        shutil.rmtree(new, ignore_errors=True)
+        unpack(z, new)
+        exe = next(new.rglob(self.exe.name), None)
+        if not exe:
+            raise Problem("The download does not look like a llama.cpp release.")
+        self.service.stop()
+        shutil.rmtree(self.app, ignore_errors=True)
+        os.replace(exe.parent, self.app)
+        shutil.rmtree(new, ignore_errors=True)
+        z.unlink()
+        mark.write_text(self.VERSION, "utf-8")
+
+
+class ExternalService(Service):
+    """Ollama or Strata: the user's own copy. It has no log here, and Stop leaves it running."""
+    external = True
+
+    def __init__(self, name, port, engine, log):
+        super().__init__(name, log.parent, [], port, log)
+        self.engine = engine
+
+    def installed(self):
+        return True
+
+    def processes(self):
+        return []
+
+    def health(self):
+        try:
+            self.engine.look()
+            return {"status": True}
+        except (OSError, ValueError, LookupError, TypeError):
+            self.engine.models = []
+            return None
+
+    def start(self):
+        raise Problem(f"{self.name} is not running on port {self.port}. Open it{self.engine.hint}, then try again.")
+
+    def stop(self):
+        try:
+            self.engine.unload()
+        except (OSError, ValueError):
+            pass
+
+
+class Ollama(Models):
+    """A copy of Ollama that the user installed."""
+    key, name, ext = "ollama", "Ollama", None
+    about = "Uses the Ollama you already have, with its models. Add models in Ollama itself."
+    hint = ""
+
+    def __init__(self, settings):
+        self.s, self.models = settings, []
+        port = settings[f"{self.key}_port"]
+        self.base = f"http://127.0.0.1:{port}"
+        self.url = self.base + "/v1"
+        self.service = ExternalService(self.name, port, self, settings.path.parent / "logs" / f"{self.key}.log")
+
+    def look(self):
+        """Reads the models it has now. Models that run on Ollama's servers are left out."""
+        self.models = [m["name"] for m in get_json(self.base + "/api/tags", timeout=2)["models"]
+                       if not (m.get("remote_host") or m.get("remote_model")) and "embed" not in m["name"]]
+
+    def names(self):
+        return list(self.models)
+
+    def files(self):
+        return []
+
+    def current(self):
+        names = self.models
+        return self.s["ollama_model"] if self.s["ollama_model"] in names else names[0] if names else None
+
+    def select(self, name):
+        self.s.data["ollama_model"] = name
+        self.s.save()
+
+    def setting(self, key, default):
+        return default
+
+    def context(self):
+        return None
+
+    def for_code(self):
+        name = self.current()
+        if not name:
+            raise Problem("Ollama has no local models yet. Add one in Ollama first.")
+        get_json(self.base + "/api/generate", 600, body={"model": name})  # loads it, which settles its context size
+        loaded = {m["name"]: m.get("context_length") or 4096 for m in get_json(self.base + "/api/ps")["models"]}
+        context = loaded.get(name, 4096)
+        if context < 16384:
+            raise Problem(f"Ollama gives this model only {context // 1024}K of context, too little for coding. Raise the context "
+                          "length in Ollama's settings to 32K or more, then try again.")
+        return name, context
+
+    def unload(self):
+        for m in get_json(self.base + "/api/ps", timeout=3)["models"]:
+            if m["name"] == self.current():
+                get_json(self.base + "/api/generate", body={"model": m["name"], "keep_alive": 0})
+
+
+class Strata(Ollama):
+    """A copy of Strata that the user installed. It serves the one model chosen in its own window."""
+    key, name = "strata", "Strata"
+    about = "Uses the Strata you already have, with the model that is open in it."
+    hint = " and load a model"
+
+    def look(self):
+        if not get_json(self.base + "/health", timeout=2).get("loaded", True):
+            raise OSError("no model is loaded")
+        found = get_json(self.base + "/v1/models", timeout=2)["data"]
+        self.models = [m["id"] for m in found]
+        self.size_now = next((m[k] for m in found[:1] for k in ("context_length", "max_model_len") if m.get(k)), 32768)
+
+    def current(self):
+        return self.models[0] if self.models else None
+
+    def select(self, name):
+        pass
+
+    def for_code(self):
+        self.look()
+        return self.current(), self.size_now
+
+    def unload(self):
+        pass
+
+
+ENGINES = (Models, LlamaCpp, Ollama, Strata)
+
+
+def make_engines(s):
+    return {e.key: e(s) for e in ENGINES}
+
+
+# ---------------------------------------------------------------- coding with OpenCode
+
+class CodeService(Service):
+    def health(self):
+        try:
+            return {"status": bool(self.ask("info", timeout=2)["version"])}
+        except (OSError, ValueError, LookupError):
+            return None
+
+    def ask(self, path, body=None, timeout=15):
+        login = base64.b64encode(f"opencode:{self.env['OPENCODE_PASSWORD']}".encode()).decode()
+        return get_json(f"http://127.0.0.1:{self.port}/api/{path}", timeout, {"Authorization": f"Basic {login}"}, body)
+
+
+class Coder:
+    """OpenCode, a coding assistant with its own page, using only the model on this PC.
+
+    It keeps its settings and history in its own folder, apart from any OpenCode you installed yourself."""
+    VERSION = "2.7.0"
+    FILE = {
+        "windows-x64": (".zip", 132624136, "f4c6984bf4c2a1992ddaba521ffb6d2010928257b625a73c503f7f793c0dd7fa"),
+        "linux-x64": (".tar.gz", 131118988, "da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60"),
+        "linux-arm64": (".tar.gz", 128954484, "15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a"),
+    }[PLATFORM]
+
+    def __init__(self, settings, models):
+        self.s, self.models, self.root = settings, models, Path(settings["opencode"])
+        self.exe = self.root / "bin" / f"opencode{EXE}"
+        self.key = self.root / "password.txt"
+        port = settings["opencode_port"]
+        self.service = CodeService(
+            "OpenCode", self.root, [self.exe, "serve", "--hostname", "127.0.0.1", "--port", str(port)], port,
+            settings.path.parent / "logs" / "opencode.log",
+            env={"OPENCODE_PASSWORD": self.key.read_text("utf-8").strip() if self.key.exists() else secrets.token_urlsafe(32),
+                 **{f"XDG_{k.upper()}_HOME": str(self.root / k) for k in ("data", "config", "state", "cache")}})
+
+    def current(self):
+        """Whether this version is installed."""
+        mark = self.root / "version.txt"
+        return self.exe.exists() and mark.exists() and mark.read_text("utf-8").strip() == self.VERSION
+
+    def install(self, cancel, progress=lambda *a: None, say=lambda text: None):
+        say("Getting OpenCode...")
+        tail, size, digest = self.FILE
+        z = download(f"https://github.com/anomalyco/opencode/releases/download/v{self.VERSION}/opencode-{PLATFORM}{tail}",
+                     self.root / "opencode.download", size, digest, cancel, progress)
+        say("Unpacking OpenCode...")
+        self.service.stop()
+        self.exe.parent.mkdir(parents=True, exist_ok=True)
+        new = self.root / "new"
+        shutil.rmtree(new, ignore_errors=True)
+        unpack(z, new)
+        os.replace(new / self.exe.name, self.exe)
+        shutil.rmtree(new, ignore_errors=True)
+        (self.root / "version.txt").write_text(self.VERSION, "utf-8")
+        z.unlink()
+
+    def configure(self):
+        """Points OpenCode at the model in use. It asks before it edits, runs or fetches anything."""
+        if not self.key.exists():
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.key.touch(0o600)
+            self.key.write_text(self.service.env["OPENCODE_PASSWORD"], "utf-8")
+        engine, (name, context) = self.models, self.models.for_code()
+        folder = self.root / "config" / "opencode"
+        folder.mkdir(parents=True, exist_ok=True)
+        rule = lambda action, effect: {"action": action, "resource": "*", "effect": effect}
+        write_json(folder / "opencode.json", {
+            "$schema": "https://opencode.ai/config.json",
+            "model": f"{engine.key}/{name}",
+            "update": "disable",
+            "providers": {engine.key: {
+                "name": f"{engine.name} (this PC)",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": engine.url, "apiKey": "none"},
+                "models": {name: {"name": (engine.current() or name).removesuffix(engine.ext or ""), "capabilities": {"tools": True},
+                                  "limit": {"context": context, "output": min(32000, context // 4)}}}}},
+            # Without this, OpenCode also offers models that run on other companies' servers.
+            "policies": [rule("provider.use", "deny"), {"action": "provider.use", "resource": engine.key, "effect": "allow"}],
+            "permissions": [rule("*", "ask"), *(rule(a, "allow") for a in ("read", "glob", "grep", "question", "subagent"))],
+        })
+
+    def check_folder(self, folder):
+        folder = Path(folder)
+        if not folder.is_dir():
+            raise Problem(f"{folder} does not exist any more. Choose another folder.")
+        if folder.parent == folder or folder.resolve() == Path.home().resolve():
+            raise Problem("Choose the folder of one project, not a whole drive or your user folder.")
+        return folder
+
+    def remember(self, folder):
+        old = [f for f in self.s["code_folders"] if f.lower() != str(folder).lower()]
+        self.s.data["code_folders"] = [str(folder), *old][:6]
+        self.s.save()
+
+    def link(self, folder):
+        """A page for a new session in folder. The link signs the browser in once and stops working after 5 minutes."""
+        session = self.service.ask("session", {"location": {"directory": str(folder)}})["data"]["id"]
+        code = self.service.ask("pair", {})["code"]
+        return f"http://127.0.0.1:{self.service.port}/?session={session}#pair={code}"
 
 
 # ---------------------------------------------------------------- Basalt updates and first setup
@@ -471,8 +977,8 @@ def uv_env(uv):
 
 def find_release(folder):
     """The top folder of an unpacked Basalt release."""
-    exe = next(Path(folder).rglob("basalt.exe"), None)
-    if not exe or exe.parent.name != "bin":
+    exe = next((p for p in Path(folder).rglob(f"basalt{EXE}") if p.parent.name == "bin" and p.is_file()), None)
+    if not exe:
         raise Problem("The download does not look like a Basalt release.")
     return exe.parent.parent
 
@@ -489,7 +995,7 @@ class Updater:
         self.root = self.app.parent
 
     def installed(self):
-        code, text = run([self.app / "bin" / "basalt.exe", "--version"], timeout=30)
+        code, text = run([self.app / "bin" / f"basalt{EXE}", "--version"], timeout=30, env=basalt_env(self.app))
         m = re.search(r"v?\d+\.\d+\.\d+", text)
         if code or not m:
             raise Problem("Could not read the installed Basalt version.")
@@ -501,18 +1007,18 @@ class Updater:
         except (OSError, ValueError) as e:
             raise Problem(f"Could not reach GitHub: {e}")
         for a in r["assets"]:
-            if a["name"].endswith("windows-x64.zip") and (a.get("digest") or "").startswith("sha256:"):
+            if a["name"].endswith((f"{PLATFORM}.zip", f"{PLATFORM}.tar.gz")) and (a.get("digest") or "").startswith("sha256:"):
                 return {"tag": r["tag_name"], "notes": (r.get("body") or "").strip(), "url": a["browser_download_url"],
                         "size": a["size"], "sha256": a["digest"][7:]}
-        raise Problem("The newest release has no Windows file with a checksum.")
+        raise Problem("The newest release has no file for this system with a checksum.")
 
     def verify(self, tag):
-        exe = self.app / "bin" / "basalt.exe"
-        code, text = run([exe, "--version"], timeout=30)
+        exe, env = self.app / "bin" / f"basalt{EXE}", basalt_env(self.app)
+        code, text = run([exe, "--version"], timeout=30, env=env)
         if code or version_key(tag) != version_key(re.search(r"\d+\.\d+\.\d+|$", text).group(0)):
             raise Problem(f"The new version did not start: {text[-300:]}")
         for args in (["config", "check", "basalt_config.json"], ["doctor", "--config", "basalt_config.json"]):
-            code, text = run([exe, *args], cwd=self.app, timeout=120)
+            code, text = run([exe, *args], cwd=self.app, timeout=120, env=env)
             if code:
                 raise Problem(f"Basalt's own check failed:\n{text[-800:]}")
 
@@ -522,12 +1028,11 @@ class Updater:
         shutil.rmtree(work, ignore_errors=True)
         backup = self.root / "app-previous"
         try:
-            z = download(rel["url"], work / "basalt.zip", rel["size"], rel["sha256"], cancel, progress)
+            z = download(rel["url"], work / "basalt.download", rel["size"], rel["sha256"], cancel, progress)
             say("Unpacking...")
-            with zipfile.ZipFile(z) as f:
-                f.extractall(work / "x")
+            unpack(z, work / "x")
             new = find_release(work / "x")
-            for dll in (self.app / "bin").glob("cublas*.dll"):
+            for dll in (self.app / "bin").glob("cublas*.dll" if WIN else "libcublas*.so*"):
                 if not (new / "bin" / dll.name).exists():
                     shutil.copy2(dll, new / "bin" / dll.name)
             if cancel.is_set():
@@ -574,17 +1079,81 @@ class Updater:
             os.rename(backup, self.app)
 
 
-class Installer:
-    """First setup: uv, Basalt, NVIDIA's cuBLAS and Open WebUI, each skipped when it is already there."""
-    UV = ("https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip", 15809813,
-          "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f")
-    CUBLAS = ("https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/"
-              "libcublas-windows-x86_64-13.11.0.59-archive.zip", 382834265,
-              "4519f1f5e6db7659b2b586cdfbdffa27a1f67366b47f62adbf31a41b8c088ee8")
-    DLLS = ("cublas64_13.dll", "cublasLt64_13.dll")
+class SelfUpdate:
+    """Updates this program. A running program can be renamed, so the new one takes its place at once."""
+    ASSET = "LocalAI.exe" if WIN else f"LocalAI-{PLATFORM}.tar.gz"
 
-    def __init__(self, settings, updater):
-        self.s, self.updater = settings, updater
+    def __init__(self, version, exe=None):
+        self.version = version
+        self.exe = Path(exe) if exe else Path(sys.executable) if getattr(sys, "frozen", False) else None
+        self.old = self.exe and self.exe.with_name(f"{self.exe.stem}.old{self.exe.suffix}")
+
+    def latest(self):
+        """The newest release when it is newer than this one, else None."""
+        try:
+            r = get_json(f"https://api.github.com/repos/{APP_REPO}/releases/latest")
+        except (OSError, ValueError) as e:
+            raise Problem(f"Could not reach GitHub: {e}")
+        if version_key(r["tag_name"]) <= version_key(self.version):
+            return None
+        for a in r["assets"]:
+            if a["name"] == self.ASSET and (a.get("digest") or "").startswith("sha256:"):
+                return {"tag": r["tag_name"], "url": a["browser_download_url"], "size": a["size"], "sha256": a["digest"][7:],
+                        "page": r["html_url"]}
+        return None  # its file for this system is still being built
+
+    def install(self, rel, cancel, progress=lambda *a: None, say=lambda text: None):
+        new = self.exe.with_name(f"{self.exe.stem}.new{self.exe.suffix}")
+        got = download(rel["url"], new if WIN else new.with_name("LocalAI.download"), rel["size"], rel["sha256"], cancel, progress)
+        if not WIN:
+            with tarfile.open(got) as t, t.extractfile("LocalAI") as src, open(new, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            new.chmod(0o755)
+            got.unlink()
+        say("Checking the new version...")
+        try:
+            code, _ = run([new, "--check"], timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            code = 1
+        if code:
+            new.unlink()
+            raise Problem("The new version did not start here, so nothing was changed.")
+        self.old.unlink(missing_ok=True)
+        os.rename(self.exe, self.old)
+        try:
+            os.rename(new, self.exe)
+        except OSError:
+            os.rename(self.old, self.exe)
+            raise
+
+    def restart(self):
+        subprocess.Popen([str(self.exe), "--updated"], cwd=self.exe.parent, env=child_env(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **DETACHED)
+
+    def clean(self):
+        """Removes the version before this one. It can stay locked for a moment after it closes."""
+        for _ in range(20):
+            try:
+                self.old and self.old.unlink(missing_ok=True)
+                return
+            except OSError:
+                time.sleep(0.5)
+
+
+class Installer:
+    """First setup: the chosen engine, uv and Open WebUI, each skipped when it is already there."""
+    UV, CUBLAS = {
+        "windows-x64": (("x86_64-pc-windows-msvc.zip", 15809813, "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"),
+                        ("windows-x86_64", ".zip", 382834265, "4519f1f5e6db7659b2b586cdfbdffa27a1f67366b47f62adbf31a41b8c088ee8")),
+        "linux-x64": (("x86_64-unknown-linux-gnu.tar.gz", 17300110, "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"),
+                      ("linux-x86_64", ".tar.xz", 803143824, "ac479efa183ae2e7913b4fe13299ad5c093613b525f88e55433d9c7ffda04ed1")),
+        "linux-arm64": (("aarch64-unknown-linux-gnu.tar.gz", 16372297, "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"),
+                        ("linux-sbsa", ".tar.xz", 1025022508, "098ae392605094a4eefef012fe39b1dabdb8df9e92639e1d997c946d6f1b3d20")),
+    }[PLATFORM]
+    LIBS = ("cublas64_13.dll", "cublasLt64_13.dll") if WIN else ("libcublas.so.13", "libcublasLt.so.13")
+
+    def __init__(self, settings, updater, engine=None):
+        self.s, self.updater, self.engine = settings, updater, engine or Models(settings)
         self.app, self.uv, self.web = Path(settings["basalt_app"]), Path(settings["uv"]), Path(settings["openwebui"])
 
     def check_pc(self):
@@ -599,20 +1168,48 @@ class Installer:
             raise Problem(f"Basalt needs an RTX 50-series (Blackwell) card. This PC has a {name}.")
         if int(driver.split(".")[0]) < 580:
             raise Problem(f"Your NVIDIA driver ({driver}) is too old. Install version 580 or newer, then try again.")
+        if not WIN and version_key(platform.libc_ver()[1] or "0") < (2, 38):
+            raise Problem("Basalt needs Ubuntu 24.04 or newer.")
         return name
 
+    def can_run_basalt(self):
+        try:
+            return bool(self.check_pc())
+        except (Problem, ValueError):
+            return False
+
+    def get_cublas(self, archive, folder):
+        """Takes the two libraries that Basalt loads out of NVIDIA's package."""
+        if WIN:
+            with zipfile.ZipFile(archive) as z:
+                for lib in self.LIBS:
+                    member = next(n for n in z.namelist() if n.endswith(("/bin/x64/" + lib, "/bin/" + lib)))
+                    with z.open(member) as src, open(folder / lib, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+            return
+        with tarfile.open(archive) as t:  # each library is a link to the file with its full version
+            for m in t:
+                lib = next((x for x in self.LIBS if re.fullmatch(re.escape(x) + r"(\.\d+)+", Path(m.name).name)), None)
+                if lib and m.isfile():
+                    with t.extractfile(m) as src, open(folder / lib, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+        if not all((folder / lib).exists() for lib in self.LIBS):
+            raise Problem("NVIDIA's package does not hold the cuBLAS files that Basalt needs.")
+
     def install(self, cancel, progress=lambda *a: None, say=lambda text: None):
-        self.check_pc()
-        self.app.parent.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(self.app.parent).free < 8 * GB:
-            raise Problem(f"Setup needs 8 GB free on {self.app.anchor}, plus room for a model (often 25 GB).")
-        work = self.app.parent / "setup"
+        basalt_wanted = self.engine.key == "basalt"
+        if basalt_wanted:
+            self.check_pc()
+        self.web.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(self.web).free < 8 * GB:
+            raise Problem(f"Setup needs 8 GB free in {self.web.parent}, plus room for a model (up to 25 GB).")
+        work = self.web.parent / "setup"
 
         def fetch(item, name):
             if cancel.is_set():
                 raise Cancelled
             say(f"Getting {name}...")
-            z = work / f"{name}.zip"
+            z = work / f"{name}.download"
             return z if z.exists() else download(item[0], z, item[1], item[2], cancel, progress)
 
         def sync(args, cwd, what):
@@ -623,35 +1220,40 @@ class Installer:
             if code:
                 raise Problem(f"Setup stopped: {what}\n{text[-600:]}")
         if not self.uv.exists():
-            with zipfile.ZipFile(fetch(self.UV, "uv")) as z:
-                self.uv.parent.mkdir(parents=True, exist_ok=True)
-                (work / "uv.exe").write_bytes(z.read(next(n for n in z.namelist() if n.endswith("uv.exe"))))
-            os.replace(work / "uv.exe", self.uv)
-        if not (self.app / "bin" / "basalt.exe").exists():
+            tail, size, digest = self.UV
+            unpack(fetch((f"https://github.com/astral-sh/uv/releases/download/0.14.0/uv-{tail}", size, digest), "uv"), work / "uv")
+            self.uv.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(next(p for p in (work / "uv").rglob(self.uv.name) if p.is_file()), self.uv)
+        self.engine.prepare(cancel, progress, say)
+        if basalt_wanted:
+            self.install_basalt(fetch, sync, work, say)
+        if not python_program(self.web / "venv", "open-webui").exists():
+            for d in ("data", "cache"):
+                (self.web / d).mkdir(parents=True, exist_ok=True)
+            sync(["venv", "--allow-existing", "--python", "3.12", "venv"], self.web, "Preparing Open WebUI...")
+            # Its default download on Linux adds gigabytes of graphics card files that Open WebUI does not need.
+            cpu = [] if WIN else ["--torch-backend", "cpu"]
+            sync(["pip", "install", "--python", python_program(self.web / "venv", "python"), *cpu, "open-webui"], self.web,
+                 "Installing Open WebUI (about 2 GB, a few minutes)...")
+        shutil.rmtree(work, ignore_errors=True)
+        self.s.save()
+
+    def install_basalt(self, fetch, sync, work, say):
+        if not (self.app / "bin" / f"basalt{EXE}").exists():
             rel = self.updater.latest()
             basalt = fetch((rel["url"], rel["size"], rel["sha256"]), f"Basalt {rel['tag']}")
-            cublas = fetch(self.CUBLAS, "NVIDIA cuBLAS")
+            system, tail, size, digest = self.CUBLAS
+            cublas = fetch((f"https://developer.download.nvidia.com/compute/cuda/redist/libcublas/{system}/"
+                            f"libcublas-{system}-13.11.0.59-archive{tail}", size, digest), "NVIDIA cuBLAS")
             say("Unpacking...")
             shutil.rmtree(work / "x", ignore_errors=True)
-            with zipfile.ZipFile(basalt) as z:
-                z.extractall(work / "x")
+            unpack(basalt, work / "x")
             new = find_release(work / "x")
-            with zipfile.ZipFile(cublas) as z:
-                for dll in self.DLLS:
-                    member = next(n for n in z.namelist() if n.endswith("/bin/x64/" + dll) or n.endswith("/bin/" + dll))
-                    with z.open(member) as src, open(new / "bin" / dll, "wb") as dst:
-                        shutil.copyfileobj(src, dst, 1 << 20)
+            self.get_cublas(cublas, new / "bin")
+            self.app.parent.mkdir(parents=True, exist_ok=True)
             os.rename(new, self.app)
         (self.app / "models").mkdir(exist_ok=True)
         if not (self.app / "basalt_config.json").exists():
             write_json(self.app / "basalt_config.json", {"version": 2, "models": [], "server": {"port": self.s["basalt_port"]}})
         if not (self.app / ".venv" / "pyvenv.cfg").exists():
             sync(["sync"], self.app, "Setting up Basalt...")
-        if not (self.web / "venv" / "Scripts" / "open-webui.exe").exists():
-            for d in ("data", "cache"):
-                (self.web / d).mkdir(parents=True, exist_ok=True)
-            sync(["venv", "--allow-existing", "--python", "3.12", "venv"], self.web, "Preparing Open WebUI...")
-            sync(["pip", "install", "--python", self.web / "venv" / "Scripts" / "python.exe", "open-webui"], self.web,
-                 "Installing Open WebUI (about 2 GB, a few minutes)...")
-        shutil.rmtree(work, ignore_errors=True)
-        self.s.save()

@@ -1,7 +1,9 @@
 import hashlib
 import http.server
 import json
+import sqlite3
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -160,6 +162,235 @@ def test_open_webui_only_accepts_its_own_page(tmp_path):
     assert web.env["CORS_ALLOW_ORIGIN"] == "http://127.0.0.1:3000;http://localhost:3000"
 
 
+def coder(tmp_path):
+    s = settings(tmp_path)
+    s.data["opencode"] = str(tmp_path / "OpenCode")
+    m = core.Models(s)
+    m.dir.mkdir(parents=True, exist_ok=True)
+    core.write_json(m.config, {"version": 2, "models": [{"model": "models/a.basalt", "alias": "a", "max-context": 65536}]})
+    return core.Coder(s, m)
+
+
+def test_opencode_only_gets_the_local_model_and_asks_first(tmp_path):
+    c = coder(tmp_path)
+    c.configure()
+    cfg = json.loads((tmp_path / "OpenCode/config/opencode/opencode.json").read_text())
+    assert cfg["model"] == "basalt/a"
+    assert cfg["providers"]["basalt"]["settings"]["baseURL"] == "http://127.0.0.1:8080/v1"
+    assert cfg["providers"]["basalt"]["models"]["a"]["limit"] == {"context": 65536, "output": 16384}
+    assert [(p["resource"], p["effect"]) for p in cfg["policies"]] == [("*", "deny"), ("basalt", "allow")]
+    assert cfg["permissions"][0] == {"action": "*", "resource": "*", "effect": "ask"}
+    assert not {"edit", "shell", "webfetch", "websearch", "external_directory"} & {p["action"] for p in cfg["permissions"]}
+
+
+def test_opencode_keeps_its_password_and_files_in_its_own_folder(tmp_path):
+    c = coder(tmp_path)
+    c.configure()
+    again = coder(tmp_path)
+    assert len(c.service.env["OPENCODE_PASSWORD"]) > 30
+    assert again.service.env["OPENCODE_PASSWORD"] == c.service.env["OPENCODE_PASSWORD"]
+    assert all(v.startswith(str(tmp_path)) for k, v in c.service.env.items() if k.startswith("XDG_"))
+
+
+def test_code_folders(tmp_path):
+    c = coder(tmp_path)
+    for bad in (tmp_path.anchor, core.Path.home(), tmp_path / "gone"):
+        with pytest.raises(core.Problem):
+            c.check_folder(bad)
+    assert c.check_folder(tmp_path) == tmp_path
+    for i in (1, 2, 3, 4, 5, 6, 7, 3):
+        c.remember(tmp_path / str(i))
+    assert [core.Path(f).name for f in c.s["code_folders"]] == ["3", "7", "6", "5", "4", "2"]
+
+
+def test_opencode_install(tmp_path, monkeypatch):
+    c = coder(tmp_path)
+    assert not c.current()
+
+    def fake(url, dest, size, digest, cancel, progress):
+        core.Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dest, "w") as z:
+            z.writestr(f"opencode{core.EXE}", b"new")
+        return dest
+    monkeypatch.setattr(core, "download", fake)
+    c.install(threading.Event())
+    assert c.current() and c.exe.read_bytes() == b"new" and not (tmp_path / "OpenCode/opencode.download").exists()
+
+
+def test_delete_model(tmp_path):
+    c = coder(tmp_path)
+    m = c.models
+    for n in ("a", "b"):
+        (m.dir / f"{n}.basalt").write_bytes(b"x")
+    with pytest.raises(core.Problem, match="running"):
+        m.delete("a.basalt", in_use=True)
+    m.delete("b.basalt", in_use=True)
+    assert [p.name for p in m.files()] == ["a.basalt"] and m.current() == "a.basalt"
+    m.delete("a.basalt")
+    assert m.files() == [] and m.current() is None
+
+
+def test_self_update_swaps_only_a_version_that_starts(tmp_path, monkeypatch):
+    exe = tmp_path / f"LocalAI{core.EXE}"
+    exe.write_bytes(b"old")
+    u = core.SelfUpdate("0.3.0", exe)
+
+    def fake(url, dest, *a):
+        if core.WIN:
+            core.Path(dest).write_bytes(b"new")
+        else:
+            (tmp_path / "x").write_bytes(b"new")
+            with tarfile.open(dest, "w:gz") as t:
+                t.add(tmp_path / "x", "LocalAI")
+            (tmp_path / "x").unlink()
+        return core.Path(dest)
+    monkeypatch.setattr(core, "download", fake)
+    rel = {"url": "", "size": 1, "sha256": ""}
+    monkeypatch.setattr(core, "run", lambda *a, **k: (1, ""))
+    with pytest.raises(core.Problem, match="nothing was changed"):
+        u.install(rel, threading.Event())
+    assert exe.read_bytes() == b"old" and [p.name for p in tmp_path.iterdir()] == [exe.name]
+    monkeypatch.setattr(core, "run", lambda *a, **k: (0, ""))
+    u.install(rel, threading.Event())
+    assert exe.read_bytes() == b"new" and u.old.read_bytes() == b"old"
+    u.clean()
+    assert not u.old.exists()
+
+
+def test_self_update_needs_a_newer_release_with_a_checksum(monkeypatch):
+    def release(tag, digest="sha256:ab"):
+        asset = {"name": core.SelfUpdate.ASSET, "digest": digest, "browser_download_url": "u", "size": 1}
+        monkeypatch.setattr(core, "get_json", lambda *a, **k: {"tag_name": tag, "assets": [asset], "html_url": "p"})
+        return core.SelfUpdate("0.3.0").latest()
+    assert release("v0.3.0") is None and release("v0.2.9") is None and release("v0.4.0", None) is None
+    assert release("v0.10.0")["sha256"] == "ab"
+
+
+def llama(tmp_path, *names):
+    s = settings(tmp_path)
+    s.data["llamacpp"] = str(tmp_path / "LlamaCpp")
+    e = core.LlamaCpp(s)
+    e.dir.mkdir(parents=True)
+    for n in names:
+        (e.dir / n).write_bytes(b"12345")
+    return e
+
+
+def test_llamacpp_models(tmp_path):
+    e = llama(tmp_path, "A-Q4_K_M.gguf", "B-00001-of-00002.gguf", "B-00002-of-00002.gguf", "C-00001-of-00003.gguf")
+    assert e.names() == ["A-Q4_K_M.gguf", "B-00001-of-00002.gguf"] and e.current() is None
+    e.select("B-00001-of-00002.gguf")
+    e.set_context(65536)
+    cmd = [str(c) for c in e.service.cmd]
+    assert cmd[cmd.index("-m") + 1].endswith("B-00001-of-00002.gguf") and cmd[cmd.index("-c") + 1] == "65536"
+    assert cmd[cmd.index("--host") + 1] == "127.0.0.1" and cmd[cmd.index("--cors-origins") + 1] == "localhost"
+    assert e.for_code() == ("b", 65536) and e.size(e.current()) == 10
+    e.delete("B-00001-of-00002.gguf")
+    assert e.names() == ["A-Q4_K_M.gguf"] and e.current() is None
+    assert sorted(p.name for p in e.dir.iterdir()) == ["A-Q4_K_M.gguf", "C-00001-of-00003.gguf"]
+
+
+def test_gguf_files_on_hugging_face(monkeypatch):
+    def item(path, size):
+        return {"path": path, "size": size, "lfs": {"oid": "aa"}}
+    tree = [item("big/M-Q8-00001-of-00002.gguf", 5), item("big/M-Q8-00002-of-00002.gguf", 4), item("M-Q4_K_M.gguf", 3),
+            item("mmproj-F16.gguf", 1), item("M.basalt", 1)]
+    monkeypatch.setattr(core, "get_json", lambda *a, **k: tree)
+    files = core.list_hf_files("o/m", ".gguf")
+    assert [(f["name"], f["size"], len(f["parts"])) for f in files] == [("M-Q4_K_M.gguf", 3, 1), ("M-Q8-00001-of-00002.gguf", 9, 2)]
+    one = core.list_hf_files("https://huggingface.co/o/m/blob/main/big/M-Q8-00002-of-00002.gguf", ".gguf")
+    assert len(one) == 1 and len(one[0]["parts"]) == 2
+    assert [f["name"] for f in core.list_hf_files("o/m")] == ["M.basalt"]
+
+
+def test_best_gguf():
+    files = [{"name": n, "size": s * core.GB} for n, s in (("m-Q2_K.gguf", 10), ("m-Q4_K_M.gguf", 17), ("m-Q8_0.gguf", 30))]
+    pick = lambda vram, ram: files[core.best_gguf(files, vram * core.GB, ram * core.GB)]["name"]
+    assert pick(8, 32) == "m-Q4_K_M.gguf" and pick(48, 32) == "m-Q8_0.gguf" and pick(0, 8) == "m-Q2_K.gguf"
+
+
+def fake_server(answers):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if "Content-Length" in self.headers:
+                self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps(answers.get(self.path, {})).encode()
+            self.send_response(200 if self.path in answers else 404)
+            self.end_headers()
+            self.wfile.write(body)
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+
+def test_ollama(tmp_path):
+    answers = {"/api/tags": {"models": [{"name": "nomic-embed-text:latest"}, {"name": "big:cloud", "remote_host": "https://ollama.com"},
+                                        {"name": "qwen:8b"}, {"name": "llama:3b"}]},
+               "/api/generate": {"done": True}, "/api/ps": {"models": [{"name": "llama:3b", "context_length": 4096}]}}
+    web = fake_server(answers)
+    s = settings(tmp_path)
+    s.data["ollama_port"] = web.server_port
+    e = core.Ollama(s)
+    assert e.current() is None and e.service.state() == ("ready", None)
+    assert e.names() == ["qwen:8b", "llama:3b"] and e.current() == "qwen:8b"
+    e.select("llama:3b")
+    with pytest.raises(core.Problem, match="only 4K"):
+        e.for_code()
+    answers["/api/ps"]["models"][0]["context_length"] = 65536
+    assert e.for_code() == ("llama:3b", 65536)
+    web.shutdown()
+    web.server_close()
+    assert e.service.state() == ("off", None) and e.names() == []
+    with pytest.raises(core.Problem, match="Ollama is not running"):
+        core.start_all([e.service], threading.Event())
+
+
+def test_strata(tmp_path):
+    answers = {"/health": {"loaded": False}, "/v1/models": {"data": [{"id": "hy4", "context_length": 131072}]}}
+    web = fake_server(answers)
+    s = settings(tmp_path)
+    s.data.update(strata_port=web.server_port, basalt_port=web.server_port)
+    e = core.Strata(s)
+    assert e.service.state() == ("off", None)
+    answers["/health"]["loaded"] = True
+    assert e.service.state() == ("ready", None) and e.current() == "hy4" and e.for_code() == ("hy4", 131072)
+    # Basalt uses the same port by default, and must not take Strata for itself.
+    assert core.Models(s).service.state() == ("off", None)
+    web.shutdown()
+
+
+def test_open_webui_follows_the_engine_and_keeps_added_servers(tmp_path):
+    s = settings(tmp_path)
+    s.data.update(openwebui=str(tmp_path / "web"), engine="ollama")
+    (tmp_path / "web" / "data").mkdir(parents=True)
+    con = sqlite3.connect(tmp_path / "web" / "data" / "webui.db")
+    con.execute("create table config (key text, value text, updated_at int)")
+    con.execute("insert into config values ('openai.api_base_urls', ?, 1)",
+                (json.dumps(["http://127.0.0.1:8080/v1", "https://mine.example/v1"]),))
+    con.commit()
+    core.make_services(s)[1].point()
+    urls = lambda: json.loads(con.execute("select value from config").fetchone()[0])
+    assert urls() == ["http://127.0.0.1:11434/v1", "https://mine.example/v1"]
+    s.data["engine"] = "llamacpp"
+    core.make_services(s)[1].point()
+    assert urls() == ["http://127.0.0.1:8080/v1", "https://mine.example/v1"]
+    con.close()
+
+
+def test_opencode_follows_the_engine(tmp_path):
+    e = llama(tmp_path, "A-Q4_K_M.gguf")
+    e.select("A-Q4_K_M.gguf")
+    e.s.data["opencode"] = str(tmp_path / "OpenCode")
+    core.Coder(e.s, e).configure()
+    cfg = json.loads((tmp_path / "OpenCode/config/opencode/opencode.json").read_text())
+    assert cfg["model"] == "llamacpp/a-q4-k-m" and list(cfg["providers"]) == ["llamacpp"]
+    assert [(p["resource"], p["effect"]) for p in cfg["policies"]] == [("*", "deny"), ("llamacpp", "allow")]
+
+
 class FakeService:
     stopped = False
 
@@ -172,15 +403,15 @@ def fake_install(tmp_path, monkeypatch, fail):
     app = Path(s["basalt_app"])
     (app / "bin").mkdir(parents=True)
     (app / "models").mkdir()
-    (app / "bin" / "basalt.exe").write_text("old")
-    (app / "bin" / "cublas64_13.dll").write_text("dll")
+    (app / "bin" / f"basalt{core.EXE}").write_text("old")
+    (app / "bin" / core.Installer.LIBS[0]).write_text("dll")
     (app / "models" / "m.basalt").write_text("model")
     (app / "basalt_config.json").write_text("{}")
 
     def fake_download(url, dest, *a):
         dest.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(dest, "w") as z:
-            z.writestr("basalt-v9/bin/basalt.exe", "new")
+            z.writestr(f"basalt-v9/bin/basalt{core.EXE}", "new")
             z.writestr("basalt-v9/models/README.md", "readme")
         return dest
 
@@ -201,10 +432,10 @@ def test_update_keeps_models_and_settings(tmp_path, monkeypatch):
     u, app, go = fake_install(tmp_path, monkeypatch, fail=False)
     go()
     assert u.service.stopped
-    assert (app / "bin" / "basalt.exe").read_text() == "new"
-    assert (app / "bin" / "cublas64_13.dll").exists()
+    assert (app / "bin" / f"basalt{core.EXE}").read_text() == "new"
+    assert (app / "bin" / core.Installer.LIBS[0]).exists()
     assert (app / "models" / "m.basalt").read_text() == "model" and (app / "basalt_config.json").exists()
-    assert (app.parent / "app-previous" / "bin" / "basalt.exe").read_text() == "old"
+    assert (app.parent / "app-previous" / "bin" / f"basalt{core.EXE}").read_text() == "old"
     assert not (app.parent / "update").exists()
 
 
@@ -212,7 +443,7 @@ def test_failed_update_rolls_back(tmp_path, monkeypatch):
     u, app, go = fake_install(tmp_path, monkeypatch, fail=True)
     with pytest.raises(core.Problem, match="old version is back"):
         go()
-    assert (app / "bin" / "basalt.exe").read_text() == "old"
+    assert (app / "bin" / f"basalt{core.EXE}").read_text() == "old"
     assert (app / "models" / "m.basalt").read_text() == "model" and json.loads((app / "basalt_config.json").read_text()) == {}
     assert sorted(p.name for p in app.parent.iterdir()) == ["app"]
 

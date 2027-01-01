@@ -10,3 +10,12 @@ settings.json.tmp
 *.part
 /Basalt/
 /OpenWebUI/
+*.gguf
+*.download
+/LlamaCpp/
+/OpenCode/
+/uv/
+/LocalAI
+/LocalAI.old
+/LocalAI-linux-*.tar.gz
+/window.png
