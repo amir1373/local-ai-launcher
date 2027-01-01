@@ -545,13 +545,13 @@ class App(ctk.CTk):
             time.sleep(1.5 if self.running() else 3)
 
     def pump(self):
-        self.after(100, self.pump)  # first, so that one failing update does not freeze the window
-        while True:
-            try:
-                job = self.events.get_nowait()
-            except queue.Empty:
-                break
-            job()
+        try:
+            while True:
+                self.events.get_nowait()()
+        except queue.Empty:
+            pass
+        finally:  # also after an error, or the window would freeze. Not earlier: slow updates would never let it rest
+            self.after(100, self.pump)
 
     def say(self, text):
         self.events.put(lambda: self.status.configure(text=text))

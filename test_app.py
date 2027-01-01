@@ -33,15 +33,20 @@ def window(tmp_path_factory):
 
 
 def until(w, ok):
-    """Runs the window until ok() is true, for at most 20 seconds."""
-    stop = []
-    timer = w.after(20000, lambda: stop.append(1))
-    while not ok():
-        assert not stop, "waited too long"
-        w.update()
-        time.sleep(0.01)  # lets the background threads run
-        assert not w.errors, w.errors.pop()
-    w.after_cancel(timer)
+    """Runs the window until ok() is true, for at most 20 seconds.
+
+    It has to be the main loop: background threads that clean up fonts wait for it."""
+    end = time.time() + 20
+
+    def look():
+        if ok() or w.errors or time.time() > end:
+            w.quit()
+        else:
+            w.after(20, look)
+    w.after(0, look)
+    w.mainloop()
+    assert not w.errors, w.errors.pop()
+    assert ok(), "waited too long"
 
 
 def test_every_page_and_engine(window):
@@ -97,6 +102,15 @@ def test_suggestions_and_search_results(window, monkeypatch):
     w.get_buttons[3][0].invoke()
     until(w, lambda: not w.busy)
     assert asked[0]["name"] == name
+
+
+def test_an_error_does_not_freeze_the_window(window):
+    w, ran = window, []
+    w.events.put(lambda: 1 / 0)
+    w.events.put(lambda: ran.append(1))
+    with pytest.raises(AssertionError, match="ZeroDivisionError"):
+        until(w, lambda: False)
+    until(w, lambda: ran)
 
 
 def test_settings_page(window, tmp_path, monkeypatch):
