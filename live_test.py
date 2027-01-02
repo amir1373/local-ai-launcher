@@ -4,7 +4,9 @@
     python live_test.py --chat    also installs Open WebUI, about 2 GB more
     python live_test.py --ollama  asks an Ollama that is already running and has a model
 """
+import json
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -71,6 +73,11 @@ def main():
         if "--chat" in sys.argv:
             core.start_all([webui], never, say)
             say("Open WebUI is ready.")
+            con = sqlite3.connect(webui.root / "data" / "webui.db")
+            saved = {k: json.loads(v) for k, v in con.execute("select key, value from config where key like 'system_model.%.enable'")}
+            con.close()
+            extras = [saved.get(f"system_model.{x}.enable") for x in ("title", "tags", "follow_up")]
+            assert extras == [False] * 3, f"Open WebUI did not save that titles, tags and follow-ups are off: {saved}"
         mine = [x for x in (coder.service, webui, engine.service) if x.installed()]
         for x in mine:
             x.stop()

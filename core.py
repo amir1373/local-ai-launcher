@@ -297,10 +297,33 @@ class Service:
 class WebUI(Service):
     """Open WebUI. It keeps the address of its AI server in its database, so a change of engine is written there."""
     known = ()
+    # After each reply it asks the model for these too. A small model that thinks first can need minutes for them,
+    # and the next reply has to wait.
+    EXTRAS = ("ENABLE_TITLE_GENERATION", "ENABLE_TAGS_GENERATION", "ENABLE_FOLLOW_UP_GENERATION")
 
     def start(self):
         self.point()
+        for key in self.EXTRAS:
+            self.env.pop(key, None)
+        if self.new():  # it saves these on its first start, and from then on only its own Settings page changes them
+            self.env.update(dict.fromkeys(self.EXTRAS, "false"))
         return super().start()
+
+    def new(self):
+        """True until someone has made a login, so also after a first start that was cut short."""
+        db = self.root / "data" / "webui.db"
+        if not db.exists():
+            return True
+        try:
+            con = sqlite3.connect(db, timeout=5)
+            try:
+                if not con.execute("select 1 from sqlite_master where type = 'table' and name = 'user'").fetchone():
+                    return True
+                return not con.execute('select 1 from "user" limit 1').fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return False  # not readable: leave its settings alone
 
     def point(self):
         """Swaps this app's own addresses for the engine in use. Servers the user added stay as they are."""
