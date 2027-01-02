@@ -20,7 +20,7 @@ if WIN:
 else:
     import tray_linux as tray
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 TITLE = "Local AI"
 BG, SIDE, CARD, FIELD, LINE = "#0f1115", "#14171d", "#191d25", "#232833", "#272d39"
 TEXT, DIM, FAINT = "#eceef3", "#98a1b3", "#667085"

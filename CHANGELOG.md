@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.6.2
 
 - New installs: Open WebUI no longer asks the model for a chat title, tags and follow-up questions after every reply. With small models that think first, this took minutes and held up the next reply. Chats are named after your first message instead. Existing installs keep their settings.
 
