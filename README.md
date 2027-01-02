@@ -76,6 +76,7 @@ After that, **Local AI** is in your applications menu.
 ## Good to know
 
 - **Keep chat backups private.** The file is not encrypted. It holds your chats, your login and any keys you saved in Open WebUI. Only restore backups you made yourself. A restore keeps what was there before in a `before-restore` folder in `OpenWebUI/data`.
+- **Chat titles, tags and follow-up questions are off** in new installs, because small models that think first can take minutes to write them, and your next reply has to wait. To turn them on, open **Settings > System Model** in Open WebUI. If you installed Local AI before this change, you can turn them off there.
 - **Coding needs room.** Use a context size of 64K or more if your memory allows it. Small models make mistakes, so read the changes before you keep them.
 - **Only open projects you trust.** A project can hold its own `opencode.json`, which can change what OpenCode asks about.
 - **Allow always** in OpenCode stops it from asking about similar actions. **Allow once** is safer.

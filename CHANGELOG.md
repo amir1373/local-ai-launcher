@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- New installs: Open WebUI no longer asks the model for a chat title, tags and follow-up questions after every reply. With small models that think first, this took minutes and held up the next reply. Chats are named after your first message instead. Existing installs keep their settings.
+
 ## 0.6.1
 
 - llama.cpp: when replies become much slower than usual for a model, the Home page says so and what to do about it.

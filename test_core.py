@@ -577,6 +577,36 @@ def test_open_webui_follows_the_engine_and_keeps_added_servers(tmp_path):
     con.close()
 
 
+def test_only_a_new_open_webui_starts_without_background_requests(tmp_path, monkeypatch):
+    s = settings(tmp_path)
+    s.data.update(openwebui=str(tmp_path / "web"), openwebui_port=1)
+    web, db, seen = core.make_services(s)[1], tmp_path / "web" / "data" / "webui.db", []
+    web.cmd[0].parent.mkdir(parents=True)
+    web.cmd[0].touch()
+    db.parent.mkdir(parents=True)
+    monkeypatch.setattr(core.psutil, "net_connections", lambda kind: [])
+    monkeypatch.setattr(core.subprocess, "Popen", lambda cmd, env, **k: seen.append([env.get(x) for x in web.EXTRAS]))
+    for key in web.EXTRAS:
+        monkeypatch.delenv(key, raising=False)
+    off, untouched = ["false"] * 3, [None] * 3
+    web.start()
+    con = sqlite3.connect(db)
+    con.execute("create table config (key text, value text, updated_at int)")
+    con.commit()
+    web.start()  # the first start was cut short
+    con.execute('create table "user" (id text)')
+    con.commit()
+    web.start()  # no login yet
+    assert seen == [off] * 3
+    con.execute("insert into \"user\" values ('me')")
+    con.commit()
+    web.start()
+    assert seen[3:] == [untouched]
+    con.close()
+    db.write_bytes(b"junk" * 999)
+    assert not web.new()
+
+
 def test_opencode_follows_the_engine(tmp_path):
     e = llama(tmp_path, "A-Q4_K_M.gguf")
     e.select("A-Q4_K_M.gguf")
